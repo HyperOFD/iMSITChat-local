@@ -1,11 +1,20 @@
 import os
 import re
+from ipaddress import ip_network
 from pathlib import Path
 from urllib.parse import quote
 
 ORIGINS = tuple(
     os.getenv("ALLOWED_ORIGINS", "http://localhost:8080,http://127.0.0.1:8080").split(",")
 )
+TRUSTED_PROXY_CIDRS = tuple(
+    ip_network(value.strip())
+    for value in os.getenv("TRUSTED_PROXY_CIDRS", "127.0.0.1/32,::1/128").split(",")
+    if value.strip()
+)
+WS_HANDSHAKES_PER_IP = 60
+WS_HANDSHAKES_PER_USER = 20
+WS_CONNECTIONS_PER_USER = 5
 COOKIE = "imsit_session"
 SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
 SESSION_SECONDS = 7 * 24 * 3600

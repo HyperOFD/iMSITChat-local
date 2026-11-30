@@ -25,7 +25,7 @@ import {
   type Message,
   type User,
 } from "../api/client";
-import { Avatar, ErrorBox, IconButton } from "../components/UI";
+import { Avatar, ErrorBox, focusHeading, IconButton } from "../components/UI";
 
 import {
   activityLabel,
@@ -208,7 +208,9 @@ export function Chat({
         </span>
         <Avatar name={dialog.peer.username} />
         <div>
-          <h2>{dialog.peer.username}</h2>
+          <h2 tabIndex={-1} ref={focusHeading}>
+            {dialog.peer.username}
+          </h2>
           <span
             className={"peer-activity" + (activity?.online ? " is-online" : "")}
             role="status"
@@ -220,6 +222,10 @@ export function Chat({
       </div>
       <div
         className="timeline"
+        role="log"
+        aria-label="История сообщений"
+        aria-live="polite"
+        aria-relevant="additions"
         ref={scroll}
         onScroll={() => {
           const el = scroll.current!;

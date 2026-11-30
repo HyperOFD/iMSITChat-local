@@ -146,3 +146,39 @@ test("Порционная история сохраняет позицию чт
     await bob.close();
   }
 });
+
+test("Прямая ссылка на телефоне объявляет загрузку и переводит фокус в чат", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/me", (route) =>
+    route.fulfill({ json: { id: 1, username: "reader", role: "user" } }),
+  );
+  let resume!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  await page.route("**/api/dialogs", async (route) => {
+    await ready;
+    await route.fulfill({
+      json: [{ id: 7, peer: { id: 2, username: "alice" }, last_message: null }],
+    });
+  });
+  await page.route("**/api/dialogs/7/messages", (route) =>
+    route.fulfill({ json: { items: [], has_more: false } }),
+  );
+  await page.routeWebSocket("**/api/events", () => {});
+  await page.goto("/#/dialogs/7");
+  try {
+    await expect(
+      page.getByRole("status").filter({ hasText: "Загрузка чата" }),
+    ).toBeVisible();
+    await expect(page.getByText("Ваши сообщения")).toHaveCount(0);
+  } finally {
+    resume();
+  }
+  await expect(page.getByRole("heading", { name: "alice" })).toBeFocused();
+  await expect(page.getByRole("log")).toHaveAttribute("aria-live", "polite");
+  await page.getByLabel("Назад к списку").click();
+  await expect(page.getByRole("heading", { name: "Диалоги" })).toBeFocused();
+});

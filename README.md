@@ -53,7 +53,7 @@ docker compose exec backend python -m app.admin teacher
 | `frontend/e2e` | Браузерные сценарии Playwright |
 | `frontend/nginx.conf` | Раздача SPA, проксирование API и WebSocket |
 | `deploy`, `compose.yaml` | Локальные сервисы, тома и проверки готовности |
-| `.github/workflows/check.yml` | Линтер, тесты, проверка типов, сборка и браузерная проверка |
+| `.github/workflows/check.yml` | Три задания CI: `backend` (Ruff и pytest), `browser` (сборка, Compose и Playwright), `android` (сборка APK) |
 | `docs` | Архитектура, контракты, защита и демонстрация |
 
 Миграции применяются перед запуском Uvicorn. Проверить версию и согласованность схемы:

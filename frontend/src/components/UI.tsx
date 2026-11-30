@@ -1,6 +1,10 @@
 import { AlertCircle, LockKeyhole, Mail } from "lucide-react";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 
+export function focusHeading(node: HTMLHeadingElement | null) {
+  node?.focus({ preventScroll: true });
+}
+
 export function Brand() {
   return (
     <div className="brand">

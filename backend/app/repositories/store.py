@@ -4,6 +4,24 @@ from sqlalchemy.orm import aliased
 from app.models.entities import Dialog, LoginSession, Message, User
 
 
+async def ping(db):
+    await db.execute(select(1))
+
+
+async def user_by_id(db, uid):
+    return await db.get(User, uid)
+
+
+def add_session(db, digest, uid, expires_at):
+    db.add(LoginSession(digest=digest, user_id=uid, expires_at=expires_at))
+
+
+def add_message(db, did, uid, body):
+    message = Message(dialog_id=did, sender_id=uid, body=body)
+    db.add(message)
+    return message
+
+
 async def create_user(db, name, encoded, role):
     stmt = insert(User).values(username=name, password_hash=encoded, role=role)
     return await db.scalar(
@@ -27,7 +45,11 @@ async def users_page(db, after):
 
 
 async def session_account(db, digest):
-    stmt = select(LoginSession, User).join(User).where(LoginSession.digest == digest)
+    stmt = (
+        select(LoginSession.expires_at, User.id, User.username, User.role)
+        .join_from(LoginSession, User)
+        .where(LoginSession.digest == digest)
+    )
     return (await db.execute(stmt)).one_or_none()
 
 
@@ -88,7 +110,6 @@ async def mark_seen(db, uid, when):
         .where(User.id == uid)
         .values(last_seen_at=func.greatest(User.last_seen_at, when))
     )
-    await db.commit()
 
 
 async def contacts(db, uid):

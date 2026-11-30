@@ -2,7 +2,7 @@ import { ServerSettings } from "../components/ServerSettings";
 import { useState, useRef, type FormEvent } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { api, ApiError, explain, type User } from "../api/client";
-import { Brand, ErrorBox, IconButton } from "../components/UI";
+import { Brand, ErrorBox, focusHeading, IconButton } from "../components/UI";
 
 export function Auth({
   register,
@@ -54,7 +54,9 @@ export function Auth({
     <main className="auth-main">
       <section className="auth-card" aria-labelledby="auth-title">
         <Brand />
-        <h1 id="auth-title">{register ? "Регистрация" : "Вход в аккаунт"}</h1>
+        <h1 id="auth-title" tabIndex={-1} ref={focusHeading}>
+          {register ? "Регистрация" : "Вход в аккаунт"}
+        </h1>
         <form onSubmit={submit} noValidate>
           <label htmlFor="username">Имя пользователя</label>
           <div className="input-wrap">

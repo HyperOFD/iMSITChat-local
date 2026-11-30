@@ -68,7 +68,11 @@ textarea {
 }
 input::placeholder,
 textarea::placeholder {
-  color: #798496;
+  color: var(--muted);
+}
+h1[tabindex="-1"]:focus,
+h2[tabindex="-1"]:focus {
+  outline: none;
 }
 h1,
 h2,

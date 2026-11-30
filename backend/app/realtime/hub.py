@@ -1,14 +1,15 @@
 import asyncio
 from dataclasses import dataclass, field
 
+from sqlalchemy.exc import SQLAlchemyError
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
+from app.core.config import WS_CONNECTIONS_PER_USER
 from app.core.db import Sessions
 from app.core.errors import Problem
-from app.core.security import utcnow
-from app.repositories import store
-from app.services.accounts import authenticate
+from app.services.accounts import authenticate, mark_seen
+from app.services import dialogs
 from app.services.dialogs import accessible, is_member
 
 
@@ -41,10 +42,13 @@ class Hub:
                 client.changed.set()
 
     def attach(self, client):
-        first = not any(c.uid == client.uid for c in self.clients)
+        count = sum(c.uid == client.uid for c in self.clients)
+        if count >= WS_CONNECTIONS_PER_USER:
+            return False
         self.clients.add(client)
-        if first:
+        if count == 0:
             self.presence_changed(client.uid)
+        return True
 
     def stop_typing(self, client):
         if client.expiry is not None:
@@ -82,7 +86,7 @@ class Hub:
         if not any(c.uid == client.uid for c in self.clients):
             try:
                 async with Sessions() as db:
-                    await store.mark_seen(db, client.uid, utcnow())
+                    await mark_seen(db, client.uid)
             finally:
                 self.presence_changed(client.uid)
 
@@ -127,8 +131,8 @@ class Hub:
                     user = await authenticate(db, client.digest)
                     if message is None:
                         if heartbeat:
-                            await store.mark_seen(db, user.id, utcnow())
-                        contacts = await store.contacts(db, user.id)
+                            await mark_seen(db, user.id)
+                        contacts = await dialogs.contacts(db, user.id)
                         event = {
                             "type": "heartbeat" if heartbeat else "activity.snapshot",
                             "activity": self.snapshot(client, contacts),
@@ -143,8 +147,10 @@ class Hub:
                 await asyncio.wait_for(client.socket.send_json(event), 2)
             except Problem:
                 await self._close(client, 4401)
-            except (OSError, RuntimeError, WebSocketDisconnect, TimeoutError):
+            except (SQLAlchemyError, OSError, RuntimeError, WebSocketDisconnect, TimeoutError):
                 await self._close(client, 1011)
+                if message is not None:
+                    raise
 
     async def watch_activity(self, client):
         loop = asyncio.get_running_loop()

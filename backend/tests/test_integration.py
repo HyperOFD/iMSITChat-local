@@ -1,3 +1,5 @@
+import json
+from sqlalchemy.exc import SQLAlchemyError
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 import pytest
@@ -224,3 +226,68 @@ def test_private_presence_typing_timeout_and_last_seen(client):
         assert not offline["online"] and offline["last_seen_at"] is not None
     with client.websocket_connect("/api/events", headers=ha) as reopened:
         assert reopened.receive_json()["activity"][0] == offline
+
+
+@pytest.mark.parametrize("failure", [SQLAlchemyError, OSError])
+def test_publish_failure_after_commit(client, monkeypatch, caplog, failure):
+    _, sender = create(client)
+    peer, recipient = create(client)
+    did = dialog(client, sender, peer)
+    path = f"/api/dialogs/{did}/messages"
+
+    async def unavailable(dialog, message):
+        raise failure("notification unavailable")
+
+    monkeypatch.setattr(client.app.state.hub, "publish", unavailable)
+    response = client.post(path, headers=sender, json={"body": "saved once"})
+    assert response.status_code == 201
+    assert response.json()["body"] == "saved once"
+    assert client.get(path, headers=recipient).json()["items"] == [response.json()]
+    assert {
+        "event": "message_publish_failed",
+        "request_id": response.headers["x-request-id"],
+        "kind": failure.__name__,
+    } in [
+        json.loads(r.message)
+        for r in caplog.records
+        if r.name == "uvicorn.error" and r.levelname == "ERROR"
+    ]
+
+
+def test_ws_active_limit_releases_slot(client, monkeypatch):
+    from app.realtime import hub
+
+    monkeypatch.setattr(hub, "WS_CONNECTIONS_PER_USER", 1)
+    _, headers = create(client)
+    _, other = create(client)
+    with client.websocket_connect("/api/events", headers=headers) as first:
+        assert first.receive_json()["type"] == "heartbeat"
+        with client.websocket_connect("/api/events", headers=headers) as extra:
+            with pytest.raises(WebSocketDisconnect) as denied:
+                extra.receive_json()
+            assert denied.value.code == 1013
+        with client.websocket_connect("/api/events", headers=other) as allowed:
+            assert allowed.receive_json()["type"] == "heartbeat"
+    with client.websocket_connect("/api/events", headers=headers) as reopened:
+        assert reopened.receive_json()["type"] == "heartbeat"
+
+
+def test_ws_handshake_limits(client, monkeypatch):
+    from app.api import routes
+
+    monkeypatch.setattr(routes, "WS_HANDSHAKES_PER_IP", 3)
+    monkeypatch.setattr(routes, "WS_HANDSHAKES_PER_USER", 1)
+    _, headers = create(client)
+    _, other = create(client)
+    with client.websocket_connect("/api/events", headers=headers) as first:
+        assert first.receive_json()["type"] == "heartbeat"
+    with client.websocket_connect("/api/events", headers=headers) as limited:
+        with pytest.raises(WebSocketDisconnect) as denied:
+            limited.receive_json()
+        assert denied.value.code == 1013
+    with client.websocket_connect("/api/events", headers=other) as allowed:
+        assert allowed.receive_json()["type"] == "heartbeat"
+    with pytest.raises(WebSocketDisconnect) as denied:
+        with client.websocket_connect("/api/events", headers=other):
+            pytest.fail("IP limit should reject the upgrade")
+    assert denied.value.code == 1008

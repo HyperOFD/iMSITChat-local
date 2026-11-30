@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, ShieldCheck } from "lucide-react";
 import { api, explain, type User } from "../api/client";
-import { Avatar, ErrorBox } from "../components/UI";
+import { Avatar, ErrorBox, focusHeading } from "../components/UI";
 export function Admin() {
   const [users, setUsers] = useState<User[]>([]),
     [error, setError] = useState(""),
@@ -30,7 +30,9 @@ export function Admin() {
       </a>
       <div className="admin-title">
         <ShieldCheck />
-        <h1>Пользователи</h1>
+        <h1 tabIndex={-1} ref={focusHeading}>
+          Пользователи
+        </h1>
       </div>
       <p className="subtitle">Учётные записи локального сервера и их роли.</p>
       <ErrorBox message={error} />

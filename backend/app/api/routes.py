@@ -1,8 +1,10 @@
 import asyncio
+import json
+import logging
 from typing import Annotated
 from anyio import CancelScope
 from pydantic import ValidationError
-from app.core.limits import SlidingWindow
+from app.core.limits import SlidingWindow, client_ip
 from fastapi import (
     APIRouter,
     Depends,
@@ -13,15 +15,18 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.config import COOKIE, ORIGINS, SECURE, SESSION_SECONDS
-from app.core.db import Sessions, connection
+from app.core.config import (
+    COOKIE,
+    ORIGINS,
+    SECURE,
+    SESSION_SECONDS,
+    WS_HANDSHAKES_PER_IP,
+    WS_HANDSHAKES_PER_USER,
+)
+from app.core.db import DB, Sessions
 from app.core.errors import Problem
 from app.core.security import token_digest
-from app.models.entities import User
 from app.realtime.hub import Client
-from app.repositories import store
 from app.schemas.chat import (
     Account,
     Credentials,
@@ -33,10 +38,10 @@ from app.schemas.chat import (
     SavedMessage,
     TypingSignal,
 )
-from app.services import accounts, dialogs
+from app.services import accounts, dialogs, health as health_service
 
+logger = logging.getLogger("uvicorn.error")
 router = APIRouter(prefix="/api")
-DB = Annotated[AsyncSession, Depends(connection)]
 DialogID = Annotated[int, Path(gt=0, le=2147483647)]
 
 
@@ -48,12 +53,12 @@ async def current(request: Request, db: DB):
     return await accounts.authenticate(db, digest(request))
 
 
-Me = Annotated[User, Depends(current)]
+Me = Annotated[Account, Depends(current)]
 
 
 @router.get("/health")
 async def health(db: DB):
-    await db.execute(text("SELECT 1"))
+    await health_service.check(db)
     return {"status": "ok"}
 
 
@@ -100,13 +105,12 @@ async def users(
     me: Me,
     q: Annotated[str, Query(min_length=1, max_length=32, pattern=r"^[A-Za-z0-9_]+$")],
 ):
-    return await store.find_people(db, me.id, q.lower())
+    return await accounts.search(db, me.id, q)
 
 
 @router.get("/admin/users", response_model=list[Account])
 async def admin_users(db: DB, me: Me, after: Annotated[int, Query(ge=0, le=2147483647)] = 0):
-    accounts.require_admin(me)
-    return await store.users_page(db, after)
+    return await accounts.admin_page(db, me, after)
 
 
 @router.get("/dialogs", response_model=list[DialogView])
@@ -135,13 +139,29 @@ async def history(
 @router.post("/dialogs/{did}/messages", response_model=SavedMessage, status_code=201)
 async def send(did: DialogID, data: NewMessage, request: Request, db: DB, me: Me):
     dialog, message = await dialogs.send(db, me.id, did, data)
-    await request.app.state.hub.publish(dialog, message)
+    try:
+        await request.app.state.hub.publish(dialog, message)
+    except Exception as exc:
+        # The transaction is committed. A failed notification is recoverable through history.
+        logger.error(
+            json.dumps(
+                {
+                    "event": "message_publish_failed",
+                    "request_id": request.state.request_id,
+                    "kind": type(exc).__name__,
+                }
+            )
+        )
     return message
 
 
 @router.websocket("/events")
 async def events(ws: WebSocket):
     if ws.headers.get("origin") not in ORIGINS:
+        await ws.close(code=1008)
+        return
+    handshakes = ws.app.state.limits
+    if not handshakes.allow(("ws_ip", client_ip(ws)), WS_HANDSHAKES_PER_IP):
         await ws.close(code=1008)
         return
     key = digest(ws)
@@ -154,7 +174,9 @@ async def events(ws: WebSocket):
         await ws.close(code=4401)
         return
     client = Client(ws, key, user.id)
-    hub.attach(client)
+    if not handshakes.allow(("ws_user", user.id), WS_HANDSHAKES_PER_USER) or not hub.attach(client):
+        await ws.close(code=1013)
+        return
     limits = SlidingWindow()
 
     async def read_signals():

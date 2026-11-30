@@ -61,3 +61,30 @@ def test_tokens_are_unique_and_only_digests_identify_sessions():
     first, second = new_token(), new_token()
     assert first != second and token_digest(first) != token_digest(second)
     assert len(token_digest(first)) == 64 and token_digest(first) != first
+
+
+@pytest.mark.parametrize(
+    ("peer", "forwarded", "expected"),
+    [
+        ("192.0.2.1", "198.51.100.9", "192.0.2.1"),
+        ("10.0.2.8", "198.51.100.9", "198.51.100.9"),
+        ("::1", "2001:db8::1", "2001:db8::1"),
+        ("10.0.2.8", "invalid", "10.0.2.8"),
+    ],
+)
+def test_client_ip_trusts_only_configured_proxies(monkeypatch, peer, forwarded, expected):
+    from ipaddress import ip_network
+    from starlette.requests import HTTPConnection
+    from app.core import limits
+
+    monkeypatch.setattr(
+        limits, "TRUSTED_PROXY_CIDRS", [ip_network("10.0.2.0/24"), ip_network("::1")]
+    )
+    request = HTTPConnection(
+        {
+            "type": "http",
+            "client": (peer, 1234),
+            "headers": [(b"x-real-ip", forwarded.encode())],
+        }
+    )
+    assert limits.client_ip(request) == expected

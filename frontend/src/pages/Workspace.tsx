@@ -20,6 +20,7 @@ import {
   Avatar,
   Brand,
   EmptyChat,
+  focusHeading,
   ErrorBox,
   IconButton,
   Status,
@@ -182,7 +183,12 @@ export function Workspace({
             ) : (
               <>
                 <div className="side-title">
-                  <h1>Диалоги</h1>
+                  <h1
+                    tabIndex={-1}
+                    ref={route === "/dialogs" ? focusHeading : undefined}
+                  >
+                    Диалоги
+                  </h1>
                   <button
                     className="add"
                     aria-label="Новый диалог"
@@ -273,9 +279,15 @@ export function Workspace({
               drafts={drafts.current}
               onSaved={onMessage}
             />
-          ) : did && !loading ? (
+          ) : did && loading ? (
+            <section className="empty-detail" role="status">
+              Загрузка чата…
+            </section>
+          ) : did ? (
             <section className="empty-detail">
-              <h2>Диалог недоступен</h2>
+              <h2 tabIndex={-1} ref={focusHeading}>
+                Диалог недоступен
+              </h2>
               <a className="text-link" href="#/dialogs">
                 К списку диалогов
               </a>

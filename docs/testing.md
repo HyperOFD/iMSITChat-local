@@ -47,4 +47,4 @@ docker compose -p imsitchat-qa -f compose.yaml -f compose.e2e.yaml down
 
 ## CI
 
-Workflow в `.github/workflows/check.yml` разделён на два задания. Первое запускает Ruff и pytest с PostgreSQL. Второе проверяет TypeScript, собирает frontend и образы, запускает Compose и Playwright. Эти же проверки доступны на компьютере преподавателя. Сборку frontend отдельно запускает `npm run build` из каталога `frontend`, типы — `npm run typecheck`.
+Workflow в `.github/workflows/check.yml` выполняет три задания. `backend` запускает Ruff и pytest с PostgreSQL. `browser` проверяет TypeScript, собирает frontend и образы, запускает Compose и Playwright. `android` собирает APK командой `./gradlew assembleLocal`. Эти же проверки доступны на компьютере преподавателя. Сборку frontend отдельно запускает `npm run build` из каталога `frontend`, типы — `npm run typecheck`.

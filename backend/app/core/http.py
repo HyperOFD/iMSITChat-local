@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 from .config import ORIGINS
 from .errors import Problem
-from .limits import SlidingWindow
+from .limits import SlidingWindow, client_ip
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -47,9 +47,7 @@ def install_http(app):
     async def security(request, call_next):
         request.state.request_id = uuid4().hex
         path = request.url.path
-        ip = request.headers.get("x-real-ip") or (
-            request.client.host if request.client else "local"
-        )
+        ip = client_ip(request)
         method = request.method
         guarded = method not in {"GET", "HEAD", "OPTIONS"}
         if guarded and (
