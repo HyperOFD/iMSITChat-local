@@ -25,7 +25,7 @@ import {
   type Message,
   type User,
 } from "../api/client";
-import { Avatar, ErrorBox, focusHeading, IconButton } from "../components/UI";
+import { Avatar, ErrorBox, IconButton } from "../components/UI";
 
 import {
   activityLabel,
@@ -35,6 +35,7 @@ import {
 } from "../features/activity";
 
 interface Props {
+  heading: RefObject<HTMLHeadingElement | null>;
   activity?: Activity;
   sendTyping: SendTyping;
   dialog: Dialog;
@@ -45,6 +46,7 @@ interface Props {
   drafts: Map<number, string>;
 }
 export function Chat({
+  heading,
   dialog,
   user,
   revision,
@@ -68,15 +70,21 @@ export function Chat({
     follow = useRef(true),
     forceScroll = useRef(true),
     lock = useRef(false);
-  const generation = useRef(0),
-    arrivals = useRef<Message[]>([]),
-    fetching = useRef(false);
+  const generation = useRef(0);
+  const loaded = useRef(items);
+  useLayoutEffect(() => {
+    loaded.current = items;
+  }, [items]);
   const anchor = useRef<{ id: number; top: number } | null>(null),
     draftBox = useRef<HTMLTextAreaElement>(null);
+  const known = useRef(new Set<number>());
+  const [announcements, setAnnouncements] = useState<Message[]>([]);
   const receive = useCallback(
     (msg: Message) => {
       if (msg.dialog_id !== dialog.id) return;
-      if (fetching.current) arrivals.current.push(msg);
+      if (known.current.has(msg.id)) return;
+      known.current.add(msg.id);
+      if (msg.sender_id !== user.id) setAnnouncements((old) => [...old, msg]);
       if (msg.sender_id === user.id || follow.current)
         forceScroll.current = true;
       else setUnseen(true);
@@ -93,35 +101,41 @@ export function Chat({
   useEffect(() => {
     let live = true;
     generation.current++;
-    fetching.current = true;
-    arrivals.current = [];
+    const previousItems = loaded.current;
     setLoading(true);
     setError("");
     setOlder(false);
-    api<History>("/dialogs/" + dialog.id + "/messages")
-      .then((page) => {
-        if (!live) return;
-        const recent = mergeMessages(page.items, arrivals.current);
-        setItems((old) => {
-          if (
-            !old.length ||
-            !recent.length ||
-            old[old.length - 1].id < recent[0].id
-          )
-            return recent;
-          return mergeMessages(old, recent);
-        });
+    const path = "/dialogs/" + dialog.id + "/messages";
+    async function sync() {
+      const newest = previousItems.at(-1);
+      const pages = [];
+      let page = await api<History>(path);
+      while (live) {
+        pages.push(page.items);
+        const first = page.items[0];
+        if (!newest || !first || first.id <= newest.id || !page.has_more) break;
+        // Reconnect can span more than one page. Join the gap before merging.
+        page = await api<History>(path + "?before=" + first.id);
+      }
+      if (!live) return;
+      const recent = pages.flat();
+      for (const msg of recent) known.current.add(msg.id);
+      const first = page.items[0];
+      if (!previousItems.length || (first && first.id <= previousItems[0].id))
         setMore(page.has_more);
-        forceScroll.current = follow.current;
-      })
+      if (!follow.current) {
+        rememberPosition();
+        if (newest && recent.some((m) => m.id > newest.id)) setUnseen(true);
+      }
+      forceScroll.current = follow.current;
+      setItems((old) => mergeMessages(old, recent));
+    }
+    void sync()
       .catch((e) => {
         if (live) setError(explain(e));
       })
       .finally(() => {
-        if (live) {
-          fetching.current = false;
-          setLoading(false);
-        }
+        if (live) setLoading(false);
       });
     return () => {
       live = false;
@@ -142,6 +156,19 @@ export function Chat({
       setUnseen(false);
     }
   }, [items]);
+  function rememberPosition() {
+    const el = scroll.current;
+    if (!el) return;
+    const top = el.getBoundingClientRect().top;
+    const visible = Array.from(
+      el.querySelectorAll<HTMLElement>("[data-mid]"),
+    ).find((node) => node.getBoundingClientRect().bottom > top);
+    if (visible)
+      anchor.current = {
+        id: Number(visible.dataset.mid),
+        top: visible.getBoundingClientRect().top,
+      };
+  }
   async function previous() {
     if (!items.length || older) return;
     const gen = generation.current;
@@ -153,14 +180,8 @@ export function Chat({
           "/dialogs/" + dialog.id + "/messages?before=" + first,
         );
       if (gen !== generation.current) return;
-      const firstNode = scroll.current?.querySelector(
-        '[data-mid="' + first + '"]',
-      );
-      if (firstNode)
-        anchor.current = {
-          id: first,
-          top: firstNode.getBoundingClientRect().top,
-        };
+      for (const msg of page.items) known.current.add(msg.id);
+      rememberPosition();
       setMore(page.has_more);
       setItems((old) => mergeMessages(page.items, old));
     } catch (e) {
@@ -208,7 +229,7 @@ export function Chat({
         </span>
         <Avatar name={dialog.peer.username} />
         <div>
-          <h2 tabIndex={-1} ref={focusHeading}>
+          <h2 tabIndex={-1} ref={heading}>
             {dialog.peer.username}
           </h2>
           <span
@@ -234,54 +255,61 @@ export function Chat({
           if (follow.current) setUnseen(false);
         }}
       >
-        {more && items.length > 0 && (
-          <button
-            className="history-btn"
-            disabled={older || loading}
-            onClick={previous}
-          >
-            {older ? "Загрузка…" : "Ранние сообщения"}
-          </button>
-        )}
-        {loading && (
-          <p className="center-info" role="status">
-            Загрузка истории…
-          </p>
-        )}
-        {!loading && !items.length && !error && (
-          <div className="chat-start">
-            <MailOpen size={32} />
-            <h3>Начало диалога</h3>
-            <p>Напишите первое сообщение.</p>
-          </div>
-        )}
-        {items.map((m, i) => {
-          const own = m.sender_id === user.id,
-            day = dateLabel(m.created_at);
-          return (
-            <div key={m.id} data-mid={m.id}>
-              {(i === 0 || dateLabel(items[i - 1].created_at) !== day) && (
-                <div className="day">
-                  <span>{day}</span>
-                </div>
-              )}
-              <div className={"message " + (own ? "own" : "incoming")}>
-                <div className="bubble">
-                  <span className="message-who">
-                    {own ? "Вы" : dialog.peer.username}
-                  </span>
-                  <p>{m.body}</p>
-                  <time
-                    dateTime={m.created_at}
-                    title={new Date(m.created_at).toLocaleString("ru-RU")}
-                  >
-                    {clock(m.created_at)}
-                  </time>
+        <div aria-live="off">
+          {more && items.length > 0 && (
+            <button
+              className="history-btn"
+              disabled={older || loading}
+              onClick={previous}
+            >
+              {older ? "Загрузка…" : "Ранние сообщения"}
+            </button>
+          )}
+          {loading && !items.length && (
+            <p className="center-info">Загрузка истории…</p>
+          )}
+          {!loading && !items.length && !error && (
+            <div className="chat-start">
+              <MailOpen size={32} />
+              <h3>Начало диалога</h3>
+              <p>Напишите первое сообщение.</p>
+            </div>
+          )}
+          {items.map((m, i) => {
+            const own = m.sender_id === user.id,
+              day = dateLabel(m.created_at);
+            return (
+              <div key={m.id} data-mid={m.id}>
+                {(i === 0 || dateLabel(items[i - 1].created_at) !== day) && (
+                  <div className="day">
+                    <span>{day}</span>
+                  </div>
+                )}
+                <div className={"message " + (own ? "own" : "incoming")}>
+                  <div className="bubble">
+                    <span className="message-who">
+                      {own ? "Вы" : dialog.peer.username}
+                    </span>
+                    <p>{m.body}</p>
+                    <time
+                      dateTime={m.created_at}
+                      title={new Date(m.created_at).toLocaleString("ru-RU")}
+                    >
+                      {clock(m.created_at)}
+                    </time>
+                  </div>
                 </div>
               </div>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
+        <div className="sr-only">
+          {announcements.map((m) => (
+            <p key={m.id}>
+              {dialog.peer.username}: {m.body}
+            </p>
+          ))}
+        </div>
       </div>
       {unseen && (
         <button

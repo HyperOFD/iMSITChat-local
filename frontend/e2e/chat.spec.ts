@@ -1,4 +1,10 @@
-import { test, expect, type Page } from "@playwright/test";
+import {
+  test,
+  expect,
+  type Page,
+  type JSHandle,
+  type WebSocketRoute,
+} from "@playwright/test";
 
 async function signup(page: Page, name: string) {
   await page.goto("/#/register");
@@ -108,7 +114,7 @@ test("Порционная история сохраняет позицию чт
     await signup(b, "send_" + suffix);
     const peer = await (await b.request.get("/api/me")).json();
     const headers = {
-      origin: "http://127.0.0.1:18080",
+      origin: new URL(a.url()).origin,
       "x-imsit-request": "1",
     };
     const dialog = await (
@@ -147,27 +153,40 @@ test("Порционная история сохраняет позицию чт
   }
 });
 
-test("Прямая ссылка на телефоне объявляет загрузку и переводит фокус в чат", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.route("**/api/me", (route) =>
-    route.fulfill({ json: { id: 1, username: "reader", role: "user" } }),
+const testDialog = {
+  id: 7,
+  peer: { id: 2, username: "alice" },
+  last_message: null,
+};
+
+async function mockReader(page: Page) {
+  await page.route("**/api/me", (r) =>
+    r.fulfill({ json: { id: 1, username: "reader", role: "user" } }),
   );
+}
+
+async function delayDialogList(page: Page) {
+  await mockReader(page);
   let resume!: () => void;
   const ready = new Promise<void>((resolve) => {
     resume = resolve;
   });
-  await page.route("**/api/dialogs", async (route) => {
+  await page.route("**/api/dialogs", async (r) => {
     await ready;
-    await route.fulfill({
-      json: [{ id: 7, peer: { id: 2, username: "alice" }, last_message: null }],
-    });
+    await r.fulfill({ json: [testDialog] });
   });
-  await page.route("**/api/dialogs/7/messages", (route) =>
-    route.fulfill({ json: { items: [], has_more: false } }),
+  await page.route("**/api/dialogs/7/messages", (r) =>
+    r.fulfill({ json: { items: [], has_more: false } }),
   );
   await page.routeWebSocket("**/api/events", () => {});
+  return resume;
+}
+
+test("Прямая ссылка на телефоне объявляет загрузку и переводит фокус в чат", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const resume = await delayDialogList(page);
   await page.goto("/#/dialogs/7");
   try {
     await expect(
@@ -181,4 +200,148 @@ test("Прямая ссылка на телефоне объявляет заг�
   await expect(page.getByRole("log")).toHaveAttribute("aria-live", "polite");
   await page.getByLabel("Назад к списку").click();
   await expect(page.getByRole("heading", { name: "Диалоги" })).toBeFocused();
+});
+
+test("Поиск сохраняет фокус, пока загружается чат по прямой ссылке", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 820 });
+  const resume = await delayDialogList(page);
+  await page.goto("/#/dialogs/7");
+  const search = page.getByRole("textbox", { name: "Поиск по диалогам" });
+  try {
+    await expect(page.getByText("Загрузка чата…")).toBeVisible();
+    await search.fill("al");
+  } finally {
+    resume();
+  }
+  await expect(page.getByRole("heading", { name: "alice" })).toBeVisible();
+  await expect(search).toBeFocused();
+  await page.keyboard.type("ice");
+  await expect(search).toHaveValue("alice");
+});
+
+for (const id of [8, 0]) {
+  test(`Недоступный диалог ${id} на телефоне возвращает к списку`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await mockReader(page);
+    await page.route("**/api/dialogs", (r) => r.fulfill({ json: [] }));
+    await page.routeWebSocket("**/api/events", () => {});
+    await page.goto("/#/dialogs/" + id);
+    const heading = page.getByRole("heading", { name: "Диалог недоступен" });
+    await expect(heading).toBeVisible();
+    await expect(heading).toBeFocused();
+    await page.getByRole("link", { name: "К списку диалогов" }).click();
+    await expect(page.getByRole("heading", { name: "Диалоги" })).toBeFocused();
+  });
+}
+
+test("DOM объявляет входящее сообщение один раз и сохраняет место после переподключения", async ({
+  page,
+}) => {
+  const message = (id: number) => ({
+    id,
+    sender_id: 2,
+    dialog_id: 7,
+    body: "Строка " + id,
+    created_at: "2026-01-02T10:00:00Z",
+  });
+  let latest = 43;
+  let resume!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  await mockReader(page);
+  await page.route("**/api/dialogs", (r) => r.fulfill({ json: [testDialog] }));
+  await page.route("**/api/dialogs/7/messages*", async (r) => {
+    await ready;
+    const before =
+      Number(new URL(r.request().url()).searchParams.get("before")) ||
+      latest + 1;
+    const start = Math.max(1, before - 40);
+    await r.fulfill({
+      json: {
+        items: Array.from({ length: before - start }, (_, i) =>
+          message(start + i),
+        ),
+        has_more: start > 1,
+      },
+    });
+  });
+  let socket!: WebSocketRoute;
+  await page.routeWebSocket("**/api/events", (ws) => {
+    socket = ws;
+    ws.send(JSON.stringify({ type: "heartbeat", activity: [] }));
+  });
+  await page.goto("/#/dialogs/7");
+  let observed: JSHandle<string[]>;
+  const log = page.getByRole("log", { name: "История сообщений" });
+  try {
+    await expect(log).toBeVisible();
+    await expect(page.getByText("На связи", { exact: true })).toBeVisible();
+    observed = await log.evaluateHandle((el) => {
+      const additions: string[] = [];
+      new MutationObserver((changes) => {
+        for (const change of changes) {
+          for (const node of change.addedNodes) {
+            const parent = node instanceof Element ? node : node.parentElement;
+            if (
+              parent?.closest("[aria-live]")?.getAttribute("aria-live") ===
+              "polite"
+            )
+              additions.push(node.textContent ?? "");
+          }
+        }
+      }).observe(el, { subtree: true, childList: true });
+      return additions;
+    });
+  } finally {
+    resume();
+  }
+  const additions = () => observed.jsonValue();
+  await expect(log.locator("[data-mid]")).toHaveCount(40);
+  await page.getByRole("button", { name: "Ранние сообщения" }).click();
+  await expect(log.locator("[data-mid]")).toHaveCount(43);
+  expect(await additions()).toEqual([]);
+  const draft = page.getByLabel("Текст сообщения");
+  await draft.fill("черновик");
+  await log.evaluate((el) => {
+    el.scrollTop = 300;
+  });
+  const position = () =>
+    log
+      .locator('[data-mid="7"]')
+      .evaluate((el) => el.getBoundingClientRect().top);
+  const top = await position();
+  const live = JSON.stringify({
+    type: "message.created",
+    message: message(++latest),
+  });
+  socket.send(live);
+  socket.send(live);
+  socket.send(
+    JSON.stringify({
+      type: "activity.snapshot",
+      activity: [{ dialog_id: 7, online: true, typing: true }],
+    }),
+  );
+  await expect(page.locator(".chat-head .peer-activity")).toHaveText(
+    "Печатает…",
+  );
+  await expect(log.locator("[data-mid]")).toHaveCount(44);
+  await expect(draft).toBeFocused();
+  expect(await additions()).toEqual(["alice: Строка 44"]);
+  expect(await position()).toBe(top);
+  latest += 45;
+  socket.close({ code: 1001 });
+  await expect(log.locator("[data-mid]")).toHaveCount(latest);
+  expect(await additions()).toEqual(["alice: Строка 44"]);
+  expect(await position()).toBe(top);
+  await expect(draft).toBeFocused();
+  await expect(draft).toHaveValue("черновик");
+  await expect(
+    page.getByRole("button", { name: "Новые сообщения" }),
+  ).toBeVisible();
 });

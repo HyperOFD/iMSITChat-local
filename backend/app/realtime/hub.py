@@ -1,4 +1,6 @@
 import asyncio
+import json
+import logging
 from dataclasses import dataclass, field
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -11,6 +13,17 @@ from app.core.errors import Problem
 from app.services.accounts import authenticate, mark_seen
 from app.services import dialogs
 from app.services.dialogs import accessible, is_member
+
+
+logger = logging.getLogger("uvicorn.error")
+
+
+def log_failure(operation, exc):
+    logger.error(
+        json.dumps(
+            {"event": "ws_update_failed", "operation": operation, "kind": type(exc).__name__}
+        )
+    )
 
 
 @dataclass(eq=False)
@@ -87,6 +100,8 @@ class Hub:
             try:
                 async with Sessions() as db:
                     await mark_seen(db, client.uid)
+            except SQLAlchemyError as exc:
+                log_failure("last_seen", exc)
             finally:
                 self.presence_changed(client.uid)
 
@@ -147,7 +162,17 @@ class Hub:
                 await asyncio.wait_for(client.socket.send_json(event), 2)
             except Problem:
                 await self._close(client, 4401)
-            except (SQLAlchemyError, OSError, RuntimeError, WebSocketDisconnect, TimeoutError):
+            except (
+                SQLAlchemyError,
+                OSError,
+                RuntimeError,
+                WebSocketDisconnect,
+                TimeoutError,
+            ) as exc:
+                operation = (
+                    "delivery" if message is not None else "heartbeat" if heartbeat else "presence"
+                )
+                log_failure(operation, exc)
                 await self._close(client, 1011)
                 if message is not None:
                     raise
@@ -169,10 +194,14 @@ class Hub:
                 pass
 
     async def publish(self, dialog, message):
-        await asyncio.gather(
+        results = await asyncio.gather(
             *(
                 self.update(c, dialog, message)
                 for c in list(self.clients)
                 if is_member(dialog, c.uid)
-            )
+            ),
+            return_exceptions=True,
         )
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result

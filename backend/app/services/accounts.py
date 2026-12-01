@@ -16,7 +16,7 @@ async def register(db, credentials, *, role="user"):
     return user
 
 
-async def login(db, credentials):
+async def login(db, credentials, previous_digest=None):
     user = await store.by_name(db, credentials.username)
     encoded = user.password_hash if user else security.DUMMY_HASH
     valid = await run_in_threadpool(security.verify_password, encoded, credentials.password)
@@ -28,6 +28,8 @@ async def login(db, credentials):
     store.add_session(
         db, security.token_digest(token), user.id, now + timedelta(seconds=SESSION_SECONDS)
     )
+    if previous_digest is not None:
+        await store.remove_session(db, previous_digest)
     await db.commit()
     return user, token
 

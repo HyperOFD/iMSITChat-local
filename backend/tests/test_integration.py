@@ -291,3 +291,220 @@ def test_ws_handshake_limits(client, monkeypatch):
         with client.websocket_connect("/api/events", headers=other):
             pytest.fail("IP limit should reject the upgrade")
     assert denied.value.code == 1008
+
+
+def test_cancel_during_ws_cleanup_releases_slot(client, monkeypatch):
+    import asyncio
+    from starlette.websockets import WebSocket
+    from app.api.routes import events
+    from app.realtime import hub as realtime
+
+    hub = client.app.state.hub
+    _, headers = create(client)
+    monkeypatch.setattr(realtime, "WS_CONNECTIONS_PER_USER", 1)
+
+    async def cancel_connection():
+        attached = asyncio.Event()
+        draining = asyncio.Event()
+        finish = asyncio.Event()
+        timer = None
+
+        async def watch(connection):
+            nonlocal timer
+            timer = connection.expiry = asyncio.get_running_loop().call_later(
+                60, hub.stop_typing, connection
+            )
+            attached.set()
+            try:
+                await asyncio.Future()
+            finally:
+                draining.set()
+                await finish.wait()
+
+        connected = False
+
+        async def receive():
+            nonlocal connected
+            if not connected:
+                connected = True
+                return {"type": "websocket.connect"}
+            await attached.wait()
+            return {"type": "websocket.disconnect"}
+
+        async def send(frame):
+            assert frame["type"] == "websocket.accept"
+
+        ws = WebSocket(
+            {
+                "type": "websocket",
+                "app": client.app,
+                "headers": [(b"origin", ORIGIN.encode()), (b"cookie", headers["cookie"].encode())],
+            },
+            receive,
+            send,
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(hub, "watch_activity", watch)
+            owner = asyncio.create_task(events(ws))
+            await asyncio.wait_for(draining.wait(), 5)
+            owner.cancel()
+            finish.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(owner, 5)
+        assert timer.cancelled()
+
+    client.portal.call(cancel_connection)
+    with client.websocket_connect("/api/events", headers=headers) as reopened:
+        assert reopened.receive_json()["type"] == "heartbeat"
+
+
+def test_one_failed_delivery_preserves_other_tab_and_history(client, monkeypatch, caplog):
+    from app.core.security import token_digest
+    from app.realtime import hub
+
+    _, sender = create(client)
+    peer, good = create(client)
+    path = f"/api/dialogs/{dialog(client, sender, peer)}/messages"
+    login = client.post("/api/login", json={"username": peer["username"], "password": PASS})
+    bad_token = login.cookies["imsit_session"]
+    bad = {"cookie": f"imsit_session={bad_token}"}
+    client.cookies.clear()
+    with (
+        client.websocket_connect("/api/events", headers=bad) as broken,
+        client.websocket_connect("/api/events", headers=good) as healthy,
+    ):
+        for tab in (broken, healthy):
+            assert tab.receive_json()["type"] == "heartbeat"
+        authenticate = hub.authenticate
+
+        async def check(db, key):
+            if key == token_digest(bad_token):
+                raise SQLAlchemyError("private SQL parameters")
+            return await authenticate(db, key)
+
+        monkeypatch.setattr(hub, "authenticate", check)
+        response = client.post(path, headers=sender, json={"body": "delivery test body"})
+        assert response.status_code == 201
+        assert healthy.receive_json() == {"type": "message.created", "message": response.json()}
+        with pytest.raises(WebSocketDisconnect) as closed:
+            broken.receive_json()
+        assert closed.value.code == 1011
+        assert client.get(path, headers=good).json()["items"] == [response.json()]
+    errors = [json.loads(r.message) for r in caplog.records if r.levelname == "ERROR"]
+    assert {
+        "event": "ws_update_failed",
+        "operation": "delivery",
+        "kind": "SQLAlchemyError",
+    } in errors
+    assert {
+        "event": "message_publish_failed",
+        "request_id": response.headers["x-request-id"],
+        "kind": "SQLAlchemyError",
+    } in errors
+    for private in (bad_token, "delivery test body", "private SQL parameters"):
+        assert private not in caplog.text
+
+
+@pytest.mark.parametrize("operation", ["heartbeat", "presence"])
+def test_activity_database_failure(client, monkeypatch, caplog, operation):
+    from app.realtime import hub
+
+    user, headers = create(client)
+
+    async def fail(*args):
+        raise SQLAlchemyError("private SQL parameters")
+
+    with client.websocket_connect("/api/events", headers=headers) as tab:
+        assert tab.receive_json()["type"] == "heartbeat"
+        if operation == "heartbeat":
+            monkeypatch.setattr(hub, "mark_seen", fail)
+            instance = client.app.state.hub
+
+            async def heartbeat():
+                await instance.update(next(iter(instance.clients)), heartbeat=True)
+
+            client.portal.call(heartbeat)
+        else:
+            monkeypatch.setattr(hub.dialogs, "contacts", fail)
+            client.portal.call(client.app.state.hub.refresh_users, user["id"])
+        with pytest.raises(WebSocketDisconnect) as closed:
+            tab.receive_json()
+        assert closed.value.code == 1011
+    assert {"event": "ws_update_failed", "operation": operation, "kind": "SQLAlchemyError"} in [
+        json.loads(r.message) for r in caplog.records if r.levelname == "ERROR"
+    ]
+    assert "private SQL parameters" not in caplog.text
+
+
+@pytest.mark.parametrize("fail_rotation", [False, True])
+def test_atomic_session_rotation(client, monkeypatch, fail_rotation):
+    from sqlalchemy import select
+    from unittest.mock import AsyncMock
+    from app.core.db import Sessions
+    from app.core.security import token_digest
+    from app.models.entities import LoginSession
+    from app.repositories import store
+
+    user, old = create(client)
+    old_digest = token_digest(old["cookie"].split("=", 1)[1])
+    hub = client.app.state.hub
+    revoke = AsyncMock(wraps=hub.revoke)
+    monkeypatch.setattr(hub, "revoke", revoke)
+
+    async def digests():
+        async with Sessions() as db:
+            return (
+                await db.scalars(
+                    select(LoginSession.digest).where(LoginSession.user_id == user["id"])
+                )
+            ).all()
+
+    if fail_rotation:
+        remove = store.remove_session
+
+        async def fail_after_remove(db, digest):
+            await remove(db, digest)
+            await db.flush()
+            raise SQLAlchemyError("rotation failed")
+
+        monkeypatch.setattr(store, "remove_session", fail_after_remove)
+    with client.websocket_connect("/api/events", headers=old) as tab:
+        assert tab.receive_json()["type"] == "heartbeat"
+        result = client.post(
+            "/api/login", headers=old, json={"username": user["username"], "password": PASS}
+        )
+        if fail_rotation:
+            assert result.status_code == 500 and "set-cookie" not in result.headers
+            revoke.assert_not_awaited()
+            assert client.portal.call(digests) == [old_digest]
+            assert client.get("/api/me", headers=old).status_code == 200
+        else:
+            assert result.status_code == 200
+            new = token_digest(result.cookies["imsit_session"])
+            assert new != old_digest and client.portal.call(digests) == [new]
+            revoke.assert_awaited_once_with(old_digest)
+            with pytest.raises(WebSocketDisconnect) as closed:
+                tab.receive_json()
+            assert closed.value.code == 4401
+            assert client.get("/api/me").json() == user
+            assert client.get("/api/me", headers=old).status_code == 401
+
+
+def test_message_commit_failure(client, monkeypatch):
+    from unittest.mock import AsyncMock
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    _, sender = create(client)
+    peer, recipient = create(client)
+    path = f"/api/dialogs/{dialog(client, sender, peer)}/messages"
+    publish = AsyncMock()
+    monkeypatch.setattr(client.app.state.hub, "publish", publish)
+
+    async def fail_commit(db):
+        await db.flush()
+        raise SQLAlchemyError("commit failed")
+
+    monkeypatch.setattr(AsyncSession, "commit", fail_commit)
+    assert client.post(path, headers=sender, json={"body": "unsaved"}).status_code == 500
+    publish.assert_not_awaited()
+    assert client.get(path, headers=recipient).json()["items"] == []

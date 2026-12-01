@@ -68,22 +68,27 @@ def test_tokens_are_unique_and_only_digests_identify_sessions():
     [
         ("192.0.2.1", "198.51.100.9", "192.0.2.1"),
         ("10.0.2.8", "198.51.100.9", "198.51.100.9"),
+        ("10.0.2.9", "198.51.100.9", "10.0.2.9"),
+        (None, "198.51.100.9", "local"),
         ("::1", "2001:db8::1", "2001:db8::1"),
         ("10.0.2.8", "invalid", "10.0.2.8"),
     ],
 )
-def test_client_ip_trusts_only_configured_proxies(monkeypatch, peer, forwarded, expected):
+@pytest.mark.parametrize("scope_type", ["http", "websocket"])
+def test_client_ip_trusts_only_configured_proxies(
+    monkeypatch, peer, forwarded, expected, scope_type
+):
     from ipaddress import ip_network
     from starlette.requests import HTTPConnection
     from app.core import limits
 
     monkeypatch.setattr(
-        limits, "TRUSTED_PROXY_CIDRS", [ip_network("10.0.2.0/24"), ip_network("::1")]
+        limits, "TRUSTED_PROXY_CIDRS", [ip_network("10.0.2.8/32"), ip_network("::1")]
     )
     request = HTTPConnection(
         {
-            "type": "http",
-            "client": (peer, 1234),
+            "type": scope_type,
+            "client": (peer, 1234) if peer else None,
             "headers": [(b"x-real-ip", forwarded.encode())],
         }
     )

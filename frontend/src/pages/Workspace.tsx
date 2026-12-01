@@ -1,5 +1,11 @@
 import { ServerSettings } from "../components/ServerSettings";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   LogOut,
   Mail,
@@ -110,8 +116,25 @@ export function Workspace({
   });
   const searching = route === "/new",
     admin = route === "/admin" && user.role === "admin";
-  const did = Number(route.match(/^\/dialogs\/(\d+)$/)?.[1]),
+  const match = route.match(/^\/dialogs\/(\d+)$/);
+  const did = match ? Number(match[1]) : null,
     selected = dialogs.find((d) => d.id === did);
+  const detailHeading = useRef<HTMLHeadingElement>(null);
+  const wantsFocus = useRef(false);
+  useLayoutEffect(() => {
+    wantsFocus.current = true;
+    const userFocused = () => {
+      wantsFocus.current = false;
+    };
+    document.addEventListener("focusin", userFocused);
+    return () => document.removeEventListener("focusin", userFocused);
+  }, [route]);
+  useLayoutEffect(() => {
+    if (wantsFocus.current && detailHeading.current) {
+      focusHeading(detailHeading.current);
+      wantsFocus.current = false;
+    }
+  }, [route, selected?.id, loading]);
   const filtered = dialogs.filter((d) =>
     d.peer.username.includes(query.trim().toLowerCase()),
   );
@@ -173,7 +196,7 @@ export function Workspace({
       {admin ? (
         <Admin />
       ) : (
-        <main className={"desk " + (did ? "detail-open" : "")}>
+        <main className={"desk " + (did !== null ? "detail-open" : "")}>
           <aside className="sidebar">
             {searching ? (
               <People
@@ -270,6 +293,7 @@ export function Workspace({
           {selected ? (
             <Chat
               key={selected.id}
+              heading={detailHeading}
               dialog={selected}
               user={user}
               revision={rev}
@@ -279,13 +303,13 @@ export function Workspace({
               drafts={drafts.current}
               onSaved={onMessage}
             />
-          ) : did && loading ? (
+          ) : did !== null && loading ? (
             <section className="empty-detail" role="status">
               Загрузка чата…
             </section>
-          ) : did ? (
+          ) : did !== null ? (
             <section className="empty-detail">
-              <h2 tabIndex={-1} ref={focusHeading}>
+              <h2 tabIndex={-1} ref={detailHeading}>
                 Диалог недоступен
               </h2>
               <a className="text-link" href="#/dialogs">

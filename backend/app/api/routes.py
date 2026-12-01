@@ -69,10 +69,9 @@ async def register(data: Credentials, db: DB):
 
 @router.post("/login", response_model=Account)
 async def login(data: Credentials, response: Response, request: Request, db: DB):
-    user, token = await accounts.login(db, data)
-    if COOKIE in request.cookies:
-        old = digest(request)
-        await accounts.logout(db, old)
+    old = digest(request) if COOKIE in request.cookies else None
+    user, token = await accounts.login(db, data, old)
+    if old is not None:
         await request.app.state.hub.revoke(old)
     response.set_cookie(
         COOKIE,
@@ -208,6 +207,22 @@ async def events(ws: WebSocket):
     finally:
         for task in tasks:
             task.cancel()
+
+        async def cleanup():
+            try:
+                await hub.detach(client)
+            finally:
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+        # AnyIO scopes and native Task.cancel() have different cancellation semantics.
         with CancelScope(shield=True):
-            await asyncio.gather(*tasks, return_exceptions=True)
-            await hub.detach(client)
+            pending = asyncio.create_task(cleanup())
+            cancelled = False
+            while not pending.done():
+                try:
+                    await asyncio.shield(pending)
+                except asyncio.CancelledError:
+                    cancelled = True
+            pending.result()
+            if cancelled:
+                raise asyncio.CancelledError

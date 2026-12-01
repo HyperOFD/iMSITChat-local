@@ -4,7 +4,7 @@ export default defineConfig({
   workers: 1,
   timeout: 45000,
   use: {
-    baseURL: "http://127.0.0.1:18080",
+    baseURL: `http://127.0.0.1:${process.env.QA_PORT ?? "18080"}`,
     headless: true,
     launchOptions: {
       executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
