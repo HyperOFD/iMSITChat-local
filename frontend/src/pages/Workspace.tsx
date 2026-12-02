@@ -10,7 +10,7 @@ import {
   LogOut,
   Mail,
   MessageSquarePlus,
-  Plus,
+  SquarePen,
   Search,
   ShieldCheck,
 } from "lucide-react";
@@ -24,12 +24,11 @@ import {
 } from "../api/client";
 import {
   Avatar,
-  Brand,
+  SiteHeader,
   EmptyChat,
   focusHeading,
   ErrorBox,
   IconButton,
-  Status,
 } from "../components/UI";
 import { People } from "../features/People";
 import { activityLabel } from "../features/activity";
@@ -157,28 +156,26 @@ export function Workspace({
   }
   return (
     <div className="workspace">
-      <header className="site-head">
-        <Brand />
-        <div className="head-actions">
-          <Status online={online} />
-          <ServerSettings compact />
-          <span className="head-divider" />
-          <span className="user-name">@{user.username}</span>
-          {user.role === "admin" && (
-            <a
-              className="icon-btn"
-              href="#/admin"
-              title="Пользователи"
-              aria-label="Пользователи"
-            >
-              <ShieldCheck size={19} />
-            </a>
-          )}
-          <IconButton label="Выйти" onClick={leave} disabled={leaving}>
-            <LogOut size={18} />
-          </IconButton>
-        </div>
-      </header>
+      <SiteHeader online={online}>
+        <ServerSettings compact />
+        <span className="head-divider" />
+        <span className="user-name" title={"@" + user.username}>
+          @{user.username}
+        </span>
+        {user.role === "admin" && (
+          <a
+            className="icon-btn"
+            href="#/admin"
+            title="Пользователи"
+            aria-label="Пользователи"
+          >
+            <ShieldCheck size={19} />
+          </a>
+        )}
+        <IconButton label="Выйти" onClick={leave} disabled={leaving}>
+          <LogOut size={18} />
+        </IconButton>
+      </SiteHeader>
       {error && (
         <div className="workspace-error">
           <ErrorBox message={error} />
@@ -218,7 +215,7 @@ export function Workspace({
                     title="Новый диалог"
                     onClick={() => (location.hash = "/new")}
                   >
-                    <Plus size={20} />
+                    <SquarePen size={19} />
                   </button>
                 </div>
                 <label className="search-box">
@@ -230,63 +227,68 @@ export function Workspace({
                     onChange={(e) => setQuery(e.target.value)}
                   />
                 </label>
-                {loading ? (
-                  <p className="side-empty">Загрузка диалогов…</p>
-                ) : filtered.length ? (
-                  filtered.map((d) => (
-                    <a
-                      className={"dialog-row " + (did === d.id ? "active" : "")}
-                      key={d.id}
-                      href={"#/dialogs/" + d.id}
-                    >
-                      <span
-                        className="peer-avatar"
-                        title={activityLabel(activity[d.id])}
+                <div className="side-list">
+                  {loading ? (
+                    <p className="side-empty">Загрузка диалогов…</p>
+                  ) : filtered.length ? (
+                    filtered.map((d) => (
+                      <a
+                        className={
+                          "dialog-row " + (did === d.id ? "active" : "")
+                        }
+                        key={d.id}
+                        href={"#/dialogs/" + d.id}
+                        aria-current={did === d.id ? "page" : undefined}
                       >
-                        <Avatar name={d.peer.username} />
-                        {activity[d.id]?.online && (
-                          <i aria-label="В сети" role="img" />
-                        )}
-                      </span>
-                      <div>
-                        <strong>{d.peer.username}</strong>
-                        <p
-                          className={
-                            activity[d.id]?.typing
-                              ? "typing-preview"
-                              : undefined
-                          }
+                        <span
+                          className="peer-avatar"
+                          title={activityLabel(activity[d.id])}
                         >
-                          {activity[d.id]?.typing
-                            ? "Печатает…"
-                            : d.last_message
-                              ? (d.last_message.sender_id === user.id
-                                  ? "Вы: "
-                                  : "") + d.last_message.body
-                              : "Нет сообщений"}
-                        </p>
-                      </div>
-                      {d.last_message && (
-                        <time>{clock(d.last_message.created_at)}</time>
+                          <Avatar name={d.peer.username} />
+                          {activity[d.id]?.online && (
+                            <i aria-label="В сети" role="img" />
+                          )}
+                        </span>
+                        <div>
+                          <strong>{d.peer.username}</strong>
+                          <p
+                            className={
+                              activity[d.id]?.typing
+                                ? "typing-preview"
+                                : undefined
+                            }
+                          >
+                            {activity[d.id]?.typing
+                              ? "Печатает…"
+                              : d.last_message
+                                ? (d.last_message.sender_id === user.id
+                                    ? "Вы: "
+                                    : "") + d.last_message.body
+                                : "Нет сообщений"}
+                          </p>
+                        </div>
+                        {d.last_message && (
+                          <time>{clock(d.last_message.created_at)}</time>
+                        )}
+                      </a>
+                    ))
+                  ) : (
+                    <div className="side-empty">
+                      <Mail />
+                      <strong>
+                        {query ? "Диалоги не найдены" : "Пока нет диалогов"}
+                      </strong>
+                      {!query && (
+                        <button
+                          className="text-link"
+                          onClick={() => (location.hash = "/new")}
+                        >
+                          <MessageSquarePlus size={15} /> Начать переписку
+                        </button>
                       )}
-                    </a>
-                  ))
-                ) : (
-                  <div className="side-empty">
-                    <Mail />
-                    <strong>
-                      {query ? "Диалоги не найдены" : "Пока нет диалогов"}
-                    </strong>
-                    {!query && (
-                      <button
-                        className="text-link"
-                        onClick={() => (location.hash = "/new")}
-                      >
-                        <MessageSquarePlus size={15} /> Начать переписку
-                      </button>
-                    )}
-                  </div>
-                )}
+                    </div>
+                  )}
+                </div>
               </>
             )}
           </aside>
@@ -317,7 +319,7 @@ export function Workspace({
               </a>
             </section>
           ) : (
-            <EmptyChat />
+            <EmptyChat searching={searching} />
           )}
         </main>
       )}

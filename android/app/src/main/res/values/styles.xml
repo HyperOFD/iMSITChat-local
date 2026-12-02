@@ -1,11 +1,15 @@
 <resources>
-    <style name="ChatTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+    <color name="chat_canvas">#FAF9F5</color>
+    <color name="chat_control">#96452E</color>
+    <bool name="chat_light_bars">true</bool>
+    <style name="ChatSystemTheme" parent="@android:style/Theme.Material.Light.NoActionBar" />
+    <style name="ChatTheme" parent="ChatSystemTheme">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#254BD7</item>
-        <item name="android:windowBackground">#F5F6F9</item>
-        <item name="android:statusBarColor">#F5F6F9</item>
-        <item name="android:navigationBarColor">#F5F6F9</item>
-        <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:colorAccent">@color/chat_control</item>
+        <item name="android:windowBackground">@color/chat_canvas</item>
+        <item name="android:statusBarColor">@color/chat_canvas</item>
+        <item name="android:navigationBarColor">@color/chat_canvas</item>
+        <item name="android:windowLightStatusBar">@bool/chat_light_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/chat_light_bars</item>
     </style>
 </resources>

@@ -4,9 +4,11 @@ import { createRoot } from "react-dom/client";
 import "@fontsource-variable/inter/wght.css";
 import "@fontsource/ibm-plex-mono/latin-500.css";
 import "@fontsource/ibm-plex-mono/cyrillic-500.css";
+import "@fontsource/spectral/latin-400.css";
+import "@fontsource/spectral/cyrillic-400.css";
 import "./styles.css";
 import { api, ApiError, explain, type User } from "./api/client";
-import { Brand, ErrorBox } from "./components/UI";
+import { SiteHeader, ErrorBox } from "./components/UI";
 import { Auth } from "./pages/Auth";
 import { Workspace } from "./pages/Workspace";
 
@@ -52,20 +54,23 @@ function App() {
   }, [route, user, loading, error]);
   if (loading || error)
     return (
-      <div className="boot">
-        <Brand />
-        <ServerSettings />
-        {error ? (
-          <>
-            <ErrorBox message={error} />
-            <button className="secondary" onClick={restore}>
-              Повторить
-            </button>
-          </>
-        ) : (
-          <p>Подключение…</p>
-        )}
-      </div>
+      <>
+        <SiteHeader />
+        <main className="boot" aria-busy={loading}>
+          {error ? (
+            <>
+              <h1>Не удалось подключиться</h1>
+              <ErrorBox message={error} />
+              <button className="secondary" onClick={restore}>
+                Повторить
+              </button>
+            </>
+          ) : (
+            <p role="status">Подключение…</p>
+          )}
+          <ServerSettings />
+        </main>
+      </>
     );
   return user ? (
     <Workspace key={user.id} user={user} route={route} onLogout={logout} />

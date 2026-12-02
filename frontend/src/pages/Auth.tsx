@@ -1,8 +1,13 @@
 import { ServerSettings } from "../components/ServerSettings";
 import { useState, useRef, type FormEvent } from "react";
-import { Eye, EyeOff } from "lucide-react";
+import { ArrowRight, Eye, EyeOff } from "lucide-react";
 import { api, ApiError, explain, type User } from "../api/client";
-import { Brand, ErrorBox, focusHeading, IconButton } from "../components/UI";
+import {
+  SiteHeader,
+  ErrorBox,
+  focusHeading,
+  IconButton,
+} from "../components/UI";
 
 export function Auth({
   register,
@@ -51,57 +56,76 @@ export function Auth({
     }
   }
   return (
-    <main className="auth-main">
-      <section className="auth-card" aria-labelledby="auth-title">
-        <Brand />
-        <h1 id="auth-title" tabIndex={-1} ref={focusHeading}>
-          {register ? "Регистрация" : "Вход в аккаунт"}
-        </h1>
-        <form onSubmit={submit} noValidate>
-          <label htmlFor="username">Имя пользователя</label>
-          <div className="input-wrap">
-            <input
-              id="username"
-              value={name}
-              autoComplete="username"
-              autoCapitalize="none"
-              spellCheck={false}
-              onChange={(e) => setName(e.target.value)}
-              required
-            />
+    <>
+      <SiteHeader />
+      <main className="auth-main" aria-labelledby="auth-title">
+        <div className="auth-layout">
+          <div className="auth-intro">
+            <h1 id="auth-title" tabIndex={-1} ref={focusHeading}>
+              {register ? "Регистрация" : "Вход в аккаунт"}
+            </h1>
+            <p className="subtitle">
+              {register
+                ? "Придумайте имя, по которому вас смогут найти собеседники."
+                : "Введите имя пользователя и пароль, чтобы открыть свои диалоги."}
+            </p>
           </div>
-          {register && <small>3–32 символа: латинские буквы, цифры и _.</small>}
-          <label htmlFor="password">Пароль</label>
-          <div className="input-wrap">
-            <input
-              id="password"
-              type={visible ? "text" : "password"}
-              placeholder={register ? "От 8 символов" : undefined}
-              autoComplete={register ? "new-password" : "current-password"}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-            />
-            <IconButton
-              label={visible ? "Скрыть пароль" : "Показать пароль"}
-              onClick={() => show(!visible)}
-            >
-              {visible ? <EyeOff size={17} /> : <Eye size={17} />}
-            </IconButton>
+          <div className="auth-card">
+            <form className="auth-form" onSubmit={submit} noValidate>
+              <label htmlFor="username">Имя пользователя</label>
+              <div className="input-wrap">
+                <input
+                  id="username"
+                  placeholder={register ? "Например, alex" : "Ваше имя"}
+                  aria-describedby={register ? "username-hint" : undefined}
+                  value={name}
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  onChange={(e) => setName(e.target.value)}
+                  required
+                />
+              </div>
+              {register && (
+                <small id="username-hint">
+                  От 3 до 32 символов. Латинские буквы, цифры и нижнее
+                  подчёркивание.
+                </small>
+              )}
+              <label htmlFor="password">Пароль</label>
+              <div className="input-wrap">
+                <input
+                  id="password"
+                  type={visible ? "text" : "password"}
+                  placeholder={register ? "От 8 символов" : "Введите пароль"}
+                  autoComplete={register ? "new-password" : "current-password"}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                />
+                <IconButton
+                  label={visible ? "Скрыть пароль" : "Показать пароль"}
+                  onClick={() => show(!visible)}
+                >
+                  {visible ? <EyeOff size={17} /> : <Eye size={17} />}
+                </IconButton>
+              </div>
+              <ErrorBox message={error} />
+              <button disabled={busy} className="primary submit">
+                {busy ? "Подождите…" : register ? "Создать аккаунт" : "Войти"}
+                <ArrowRight size={17} aria-hidden="true" />
+              </button>
+            </form>
+            <p className="auth-switch">
+              {register ? "Уже есть аккаунт?" : "Нет аккаунта?"}{" "}
+              <a href={register ? "#/login" : "#/register"}>
+                {register ? "Войти" : "Регистрация"}
+              </a>
+            </p>
+            <ServerSettings />
           </div>
-          <ErrorBox message={error} />
-          <button disabled={busy} className="primary submit">
-            {busy ? "Подождите…" : register ? "Создать аккаунт" : "Войти"}
-          </button>
-        </form>
-        <p className="auth-switch">
-          {register ? "Уже есть аккаунт?" : "Нет аккаунта?"}{" "}
-          <a href={register ? "#/login" : "#/register"}>
-            {register ? "Войти" : "Регистрация"}
-          </a>
-        </p>
-        <ServerSettings />
-      </section>
-    </main>
+        </div>
+      </main>
+    </>
   );
 }

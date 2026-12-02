@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, ShieldCheck } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { api, explain, type User } from "../api/client";
 import { Avatar, ErrorBox, focusHeading } from "../components/UI";
 export function Admin() {
@@ -29,7 +29,6 @@ export function Admin() {
         <ArrowLeft size={17} /> К диалогам
       </a>
       <div className="admin-title">
-        <ShieldCheck />
         <h1 tabIndex={-1} ref={focusHeading}>
           Пользователи
         </h1>
@@ -41,7 +40,7 @@ export function Admin() {
           <li key={u.id}>
             <Avatar name={u.username} />
             <strong>{u.username}</strong>
-            <span className="role">
+            <span className={u.role === "admin" ? "role role-admin" : "role"}>
               {u.role === "admin" ? "Администратор" : "Пользователь"}
             </span>
           </li>

@@ -1,0 +1,6 @@
+<resources>
+    <color name="chat_canvas">#302F2E</color>
+    <color name="chat_control">#EFA78A</color>
+    <bool name="chat_light_bars">false</bool>
+    <style name="ChatSystemTheme" parent="@android:style/Theme.Material.NoActionBar" />
+</resources>

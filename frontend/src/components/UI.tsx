@@ -1,4 +1,5 @@
-import { AlertCircle, LockKeyhole, Mail } from "lucide-react";
+import { AlertCircle, ArrowRight, MessagesSquare } from "lucide-react";
+import { ThemePicker } from "./ThemePicker";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 
 export function focusHeading(node: HTMLHeadingElement | null) {
@@ -8,7 +9,7 @@ export function focusHeading(node: HTMLHeadingElement | null) {
 export function Brand() {
   return (
     <div className="brand">
-      <span className="logomark">
+      <span className="logomark" aria-hidden="true">
         <i />
         <b />
       </span>
@@ -18,6 +19,31 @@ export function Brand() {
     </div>
   );
 }
+export function SiteHeader({
+  children,
+  online,
+}: {
+  children?: ReactNode;
+  online?: boolean;
+}) {
+  return (
+    <header className="site-head">
+      <div className="identity">
+        <Brand />
+        {online === undefined ? (
+          <span className="product-kind">Личные сообщения</span>
+        ) : (
+          <Status online={online} />
+        )}
+      </div>
+      <div className="head-actions">
+        <ThemePicker />
+        {children}
+      </div>
+    </header>
+  );
+}
+
 export function ErrorBox({ message }: { message: string }) {
   return message ? (
     <div className="error-box" role="alert">
@@ -63,21 +89,26 @@ export function Status({ online }: { online: boolean }) {
   );
 }
 
-export function EmptyChat() {
+export function EmptyChat({ searching }: { searching: boolean }) {
   return (
     <section className="empty-detail">
-      <div className="empty-mark">
-        <Mail size={39} strokeWidth={1.4} />
-      </div>
+      <MessagesSquare
+        className="empty-icon"
+        size={36}
+        strokeWidth={1.4}
+        aria-hidden="true"
+      />
       <h2>Ваши сообщения</h2>
       <p>
-        Выберите диалог или найдите собеседника,
-        <br />
-        чтобы начать переписку.
+        {searching
+          ? "Найдите собеседника по имени в панели слева."
+          : "Откройте диалог из списка или начните новую переписку."}
       </p>
-      <span className="quiet-note">
-        <LockKeyhole size={14} /> Личная переписка
-      </span>
+      {!searching && (
+        <a className="secondary" href="#/new">
+          Найти собеседника <ArrowRight size={16} />
+        </a>
+      )}
     </section>
   );
 }

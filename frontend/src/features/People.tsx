@@ -78,25 +78,27 @@ export function People({
           onChange={(e) => query(e.target.value)}
         />
       </label>
-      <ErrorBox message={error} />
-      {status && (
-        <div className="side-empty" role="status">
-          <UsersRound />
-          {status}
-        </div>
-      )}
-      {rows.map((p) => (
-        <button
-          className="person-row"
-          key={p.id}
-          onClick={() => start(p)}
-          disabled={working}
-        >
-          <Avatar name={p.username} />
-          <strong>{p.username}</strong>
-          <ArrowUpRight size={16} />
-        </button>
-      ))}
+      <div className="side-list">
+        <ErrorBox message={error} />
+        {status && (
+          <div className="side-empty" role="status">
+            <UsersRound />
+            {status}
+          </div>
+        )}
+        {rows.map((p) => (
+          <button
+            className="person-row"
+            key={p.id}
+            onClick={() => start(p)}
+            disabled={working}
+          >
+            <Avatar name={p.username} />
+            <strong>{p.username}</strong>
+            <ArrowUpRight size={16} />
+          </button>
+        ))}
+      </div>
     </>
   );
 }

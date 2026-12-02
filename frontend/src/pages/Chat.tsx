@@ -12,7 +12,7 @@ import {
   ArrowLeft,
   CornerDownLeft,
   MailOpen,
-  Send,
+  ArrowUp,
 } from "lucide-react";
 import {
   api,
@@ -311,18 +311,18 @@ export function Chat({
           ))}
         </div>
       </div>
-      {unseen && (
-        <button
-          className="new-messages"
-          onClick={() => {
-            scroll.current?.scrollTo({ top: scroll.current.scrollHeight });
-            setUnseen(false);
-          }}
-        >
-          <ArrowDown size={15} /> Новые сообщения
-        </button>
-      )}
       <div className="composer">
+        {unseen && (
+          <button
+            className="new-messages"
+            onClick={() => {
+              scroll.current?.scrollTo({ top: scroll.current.scrollHeight });
+              setUnseen(false);
+            }}
+          >
+            <ArrowDown size={15} /> Новые сообщения
+          </button>
+        )}
         <ErrorBox message={error} />
         {error && !items.length && (
           <button className="text-link" onClick={() => setRetry((n) => n + 1)}>
@@ -359,7 +359,7 @@ export function Chat({
             aria-label="Отправить сообщение"
             disabled={sending || !body.trim() || [...body].length > 4000}
           >
-            <Send size={18} />
+            <ArrowUp size={20} />
           </button>
         </form>
         <div className="composer-hint">
