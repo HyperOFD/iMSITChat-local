@@ -3,8 +3,12 @@
     <color name="chat_control">#96452E</color>
     <bool name="chat_light_bars">true</bool>
     <style name="ChatSystemTheme" parent="@android:style/Theme.Material.Light.NoActionBar" />
+    <style name="ChatDialogTheme" parent="@android:style/ThemeOverlay.Material.Dialog.Alert">
+        <item name="android:fontFamily">@font/lora</item>
+    </style>
     <style name="ChatTheme" parent="ChatSystemTheme">
-        <item name="android:fontFamily">sans</item>
+        <item name="android:fontFamily">@font/lora</item>
+        <item name="android:alertDialogTheme">@style/ChatDialogTheme</item>
         <item name="android:colorAccent">@color/chat_control</item>
         <item name="android:windowBackground">@color/chat_canvas</item>
         <item name="android:statusBarColor">@color/chat_canvas</item>

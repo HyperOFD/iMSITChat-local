@@ -1,11 +1,7 @@
 import { ServerSettings } from "./components/ServerSettings";
 import { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import "@fontsource-variable/inter/wght.css";
-import "@fontsource/ibm-plex-mono/latin-500.css";
-import "@fontsource/ibm-plex-mono/cyrillic-500.css";
-import "@fontsource/spectral/latin-400.css";
-import "@fontsource/spectral/cyrillic-400.css";
+import "@fontsource-variable/lora/wght.css";
 import "./styles.css";
 import { api, ApiError, explain, type User } from "./api/client";
 import { SiteHeader, ErrorBox } from "./components/UI";
