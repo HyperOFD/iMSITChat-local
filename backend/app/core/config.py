@@ -4,9 +4,20 @@ from ipaddress import ip_network
 from pathlib import Path
 from urllib.parse import quote
 
-ORIGINS = tuple(
-    os.getenv("ALLOWED_ORIGINS", "http://localhost:8080,http://127.0.0.1:8080").split(",")
-)
+
+def allowed_origins():
+    raw = os.getenv(
+        "ALLOWED_ORIGINS",
+        "http://localhost:8080,http://127.0.0.1:8080,http://10.0.2.2:8080",
+    )
+    # Compose указывает порт явно, браузер и WebView опускают стандартный порт.
+    return tuple(
+        origin.removesuffix(":80") if origin.startswith("http://") else origin
+        for origin in map(str.strip, raw.split(","))
+        if origin
+    )
+
+
 TRUSTED_PROXY_CIDRS = tuple(
     ip_network(value.strip())
     for value in os.getenv("TRUSTED_PROXY_CIDRS", "127.0.0.1/32,::1/128").split(",")

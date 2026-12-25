@@ -4,7 +4,6 @@ from uuid import uuid4
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
-from .config import ORIGINS
 from .errors import Problem
 from .limits import SlidingWindow, client_ip
 
@@ -50,10 +49,11 @@ def install_http(app):
         ip = client_ip(request)
         method = request.method
         guarded = method not in {"GET", "HEAD", "OPTIONS"}
-        if guarded and (
-            request.headers.get("origin") not in ORIGINS
-            or request.headers.get("x-imsit-request") != "1"
-        ):
+        if guarded and request.headers.get("origin") not in app.state.origins:
+            response = error(
+                request, 403, "csrf", "Сервер не разрешает этот адрес. Проверьте адрес и порт."
+            )
+        elif guarded and request.headers.get("x-imsit-request") != "1":
             response = error(request, 403, "csrf", "Запрос отклонён. Обновите страницу.")
         elif path != "/api/health" and not limits.allow(("api", ip), 600):
             response = error(

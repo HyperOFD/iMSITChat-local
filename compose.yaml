@@ -24,7 +24,7 @@ services:
     build: ./backend
     environment:
       DB_PASSWORD_FILE: /credentials/password
-      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080}
+      ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-http://localhost:${CHAT_PORT:-8080},http://127.0.0.1:${CHAT_PORT:-8080},http://10.0.2.2:${CHAT_PORT:-8080}}"
       TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS-10.232.0.2/32}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
     volumes:

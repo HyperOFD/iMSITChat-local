@@ -9,6 +9,13 @@ from app.services.accounts import require_admin
 from app.services.dialogs import is_member
 
 
+def test_explicit_origins_replace_defaults_and_match_webview(monkeypatch):
+    from app.core.config import allowed_origins
+
+    monkeypatch.setenv("ALLOWED_ORIGINS", "http://10.0.2.2:80, http://192.168.1.25:8090, ")
+    assert allowed_origins() == ("http://10.0.2.2", "http://192.168.1.25:8090")
+
+
 def test_argon2id_salted_password():
     a, b = hasher.hash("test-password"), hasher.hash("test-password")
     assert a.startswith("$argon2id$") and a != b

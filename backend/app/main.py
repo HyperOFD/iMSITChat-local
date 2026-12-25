@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import router
-from app.core.config import ORIGINS
+from app.core.config import allowed_origins
 from app.core.db import engine
 from app.core.http import install_http
 from app.realtime.hub import Hub
@@ -24,11 +24,12 @@ def create_app():
         lifespan=lifespan,
     )
     app.state.hub = Hub()
+    app.state.origins = allowed_origins()
     app.include_router(router)
     install_http(app)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=list(ORIGINS),
+        allow_origins=app.state.origins,
         allow_credentials=True,
         allow_methods=["GET", "POST"],
         allow_headers=["Content-Type", "X-Imsit-Request"],

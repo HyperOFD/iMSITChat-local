@@ -17,7 +17,6 @@ from fastapi import (
 )
 from app.core.config import (
     COOKIE,
-    ORIGINS,
     SECURE,
     SESSION_SECONDS,
     WS_HANDSHAKES_PER_IP,
@@ -156,7 +155,7 @@ async def send(did: DialogID, data: NewMessage, request: Request, db: DB, me: Me
 
 @router.websocket("/events")
 async def events(ws: WebSocket):
-    if ws.headers.get("origin") not in ORIGINS:
+    if ws.headers.get("origin") not in ws.app.state.origins:
         await ws.close(code=1008)
         return
     handshakes = ws.app.state.limits

@@ -11,7 +11,7 @@ services:
         ipv4_address: 10.232.0.11
     environment:
       TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS-10.232.0.10/32}
-      ALLOWED_ORIGINS: http://127.0.0.1:${QA_PORT:-18080}
+      ALLOWED_ORIGINS: "http://127.0.0.1:${QA_PORT:-18080},http://10.0.2.2:${QA_PORT:-18080}"
 networks:
   proxy:
     ipam:

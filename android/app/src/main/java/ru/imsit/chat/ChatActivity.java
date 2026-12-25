@@ -79,7 +79,9 @@ public final class ChatActivity extends Activity {
         address.setContentDescription("Адрес сервера");
         fields.addView(address);
         TextView hint = new TextView(this);
-        hint.setText("По USB используйте localhost после настройки adb reverse. По Wi-Fi введите адрес компьютера с запущенным iMSITChat. При смене сервера потребуется вход.");
+        hint.setText("В эмуляторе Android Studio используйте http://10.0.2.2:8080. "
+                + "По USB с adb reverse — http://localhost:8080. "
+                + "По Wi-Fi введите адрес компьютера. При смене сервера потребуется вход.");
         fields.addView(hint);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Адрес сервера")
                 .setView(fields).setNegativeButton("Отмена", null).setPositiveButton("Подключиться", null).create();

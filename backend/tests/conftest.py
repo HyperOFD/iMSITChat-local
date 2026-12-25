@@ -30,7 +30,7 @@ def test_schema():
     with pytest.MonkeyPatch.context() as env:
         env.setenv("DATABASE_URL", raw)
         env.setenv("DB_SCHEMA", schema)
-        env.setenv("ALLOWED_ORIGINS", ORIGIN)
+        env.delenv("ALLOWED_ORIGINS", raising=False)
         asyncio.run(ddl(f'CREATE SCHEMA "{schema}"'))
         try:
             root = Path(__file__).resolve().parents[1]

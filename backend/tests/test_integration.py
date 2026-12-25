@@ -53,6 +53,39 @@ def test_registration_session_logout(client):
     assert client.get("/api/me", headers={"cookie": f"imsit_session={token}"}).status_code == 401
 
 
+def test_emulator_login_and_websocket(client):
+    origin = "http://10.0.2.2:8080"
+    client.base_url = origin
+    client.headers["origin"] = origin
+    data = {"username": name(), "password": PASS}
+    registration = client.post("/api/register", json=data)
+    assert registration.status_code == 201
+    assert client.post("/api/login", json=data).status_code == 200
+    assert client.get("/api/me").json() == registration.json()
+    with client.websocket_connect("ws://10.0.2.2:8080/api/events") as socket:
+        assert socket.receive_json()["type"] == "heartbeat"
+    assert client.post("/api/logout").status_code == 204
+    assert client.get("/api/me").status_code == 401
+
+
+def test_explicit_origin_list_excludes_emulator(test_schema, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+
+    monkeypatch.setenv("ALLOWED_ORIGINS", ORIGIN)
+    emulator = "http://10.0.2.2:8080"
+    headers = {"origin": emulator, "x-imsit-request": "1"}
+    with TestClient(create_app(), base_url=emulator, headers=headers) as client:
+        response = client.post("/api/login", json={})
+        assert response.status_code == 403
+        assert response.json()["error"]["code"] == "csrf"
+        assert "access-control-allow-origin" not in response.headers
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with client.websocket_connect("ws://10.0.2.2:8080/api/events"):
+                pass
+        assert exc.value.code == 1008
+
+
 def test_concurrent_unordered_pair_and_paged_history(client):
     a, ha = create(client)
     b, hb = create(client)
@@ -181,9 +214,15 @@ def test_expired_session_and_ws_origin(client):
 
 
 def test_csrf_errors_and_rate_limit(client):
-    for headers in [{"origin": "http://invalid.local"}, {"x-imsit-request": ""}]:
+    for headers in [
+        {"origin": "http://invalid.local"},
+        {"origin": "http://10.0.2.2:8081"},
+        {"origin": "http://10.0.2.2:8080", "x-imsit-request": ""},
+        {"x-imsit-request": ""},
+    ]:
         r = client.post("/api/login", json={}, headers=headers)
         assert r.status_code == 403 and r.json()["error"]["request_id"] == r.headers["x-request-id"]
+        assert r.json()["error"]["code"] == "csrf"
     for _ in range(30):
         assert client.post("/api/login", json={}).status_code == 422
     r = client.post("/api/login", json={})

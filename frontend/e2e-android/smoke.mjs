@@ -1,6 +1,7 @@
 import { _android, chromium, expect } from "@playwright/test";
 
 const origin = "http://127.0.0.1:18080";
+const emulatorOrigin = "http://10.0.2.2:18080";
 const pkg = "ru.imsit.chat";
 const serial = process.env.ANDROID_SERIAL;
 if (!serial) throw new Error("Укажите ANDROID_SERIAL тестового устройства.");
@@ -11,15 +12,19 @@ if (!device) throw new Error("Тестовое устройство не под�
 let browser;
 async function androidPage() {
   const page = await (await device.webView({ pkg }, { timeout: 15000 })).page();
-  if (new URL(page.url()).origin !== origin) {
-    throw new Error("В настройках тестового приложения выберите " + origin);
+  if (![origin, emulatorOrigin].includes(new URL(page.url()).origin)) {
+    throw new Error(
+      `Для теста выберите ${origin} с adb reverse или ${emulatorOrigin} в эмуляторе.`,
+    );
   }
   page.setDefaultTimeout(10000);
   return page;
 }
 async function register(page, username) {
   await page.getByRole("link", { name: "Регистрация" }).click();
-  await expect(page.getByRole("heading", { name: "Регистрация" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Регистрация" }),
+  ).toBeVisible();
   await page.getByLabel("Имя пользователя", { exact: true }).fill(username);
   await page.getByLabel("Пароль", { exact: true }).fill("Android QA " + suffix);
   await page.getByRole("button", { name: "Создать аккаунт" }).click();
