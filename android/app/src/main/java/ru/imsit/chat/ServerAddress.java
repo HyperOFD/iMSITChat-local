@@ -25,7 +25,7 @@ final class ServerAddress {
             host = host.toLowerCase(Locale.ROOT);
             boolean tls = "https".equalsIgnoreCase(scheme);
             if (!tls && !("http".equalsIgnoreCase(scheme) && isLocal(host))) {
-                throw new IllegalArgumentException("Для HTTP укажите localhost или частный IPv4-адрес. Для другого сервера используйте HTTPS.");
+                throw new IllegalArgumentException("Для HTTP укажите localhost, частный IPv4 или имя компьютера вида computer.local.");
             }
             boolean defaultPort = port == -1 || port == (tls ? 443 : 80);
             origin = (tls ? "https://" : "http://") + host + (defaultPort ? "" : ":" + port);
@@ -36,6 +36,7 @@ final class ServerAddress {
 
     private static boolean isLocal(String host) {
         if (host.equals("localhost") || host.equals("[::1]")) return true;
+        if (host.matches("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.local")) return true;
         String[] parts = host.split("\\.", -1);
         if (parts.length != 4) return false;
         int[] octets = new int[4];
@@ -46,6 +47,16 @@ final class ServerAddress {
         }
         return octets[0] == 10 || octets[0] == 127 || (octets[0] == 192 && octets[1] == 168)
                 || (octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31);
+    }
+
+    boolean isLanIp() {
+        String host = URI.create(origin).getHost();
+        return origin.startsWith("http://") && host.matches("[0-9.]+")
+                && !host.startsWith("127.") && isLocal(host);
+    }
+
+    boolean isLanName() {
+        return origin.startsWith("http://") && URI.create(origin).getHost().endsWith(".local");
     }
 
     boolean contains(Uri uri) {

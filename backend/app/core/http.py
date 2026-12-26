@@ -1,13 +1,50 @@
 import json
 import logging
+from ipaddress import IPv4Address, IPv4Network
 from uuid import uuid4
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
+from starlette.requests import HTTPConnection
 from .errors import Problem
 from .limits import SlidingWindow, client_ip
 
 logger = logging.getLogger("uvicorn.error")
+LAN_NETWORKS = tuple(
+    IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)
+
+
+def private_ipv4(name):
+    try:
+        ip = IPv4Address(name)
+    except ValueError:
+        return False
+    return any(ip in network for network in LAN_NETWORKS)
+
+
+def lan_origin(connection: HTTPConnection, *, numeric_only=False) -> str | None:
+    # Nginx передаёт исходный Host вместе с внешним портом.
+    state = connection.app.state
+    port = state.lan_port
+    host = connection.headers.get("host", "").lower()
+    name = host.partition(":")[0]
+    authority = name if port == 80 else f"{name}:{port}"
+    if not port or not name or host not in (authority, f"{name}:{port}"):
+        return None
+    origin = f"http://{authority}"
+    if private_ipv4(name) or (
+        not numeric_only and (origin in state.origins or name == state.lan_host)
+    ):
+        return origin
+    return None
+
+
+def origin_allowed(connection: HTTPConnection) -> bool:
+    origin = connection.headers.get("origin")
+    if connection.app.state.lan_port is None:
+        return origin in connection.app.state.origins
+    return bool(origin) and origin == lan_origin(connection)
 
 
 def error(request, status, code, message, fields=None):
@@ -49,7 +86,7 @@ def install_http(app):
         ip = client_ip(request)
         method = request.method
         guarded = method not in {"GET", "HEAD", "OPTIONS"}
-        if guarded and request.headers.get("origin") not in app.state.origins:
+        if guarded and not origin_allowed(request):
             response = error(
                 request, 403, "csrf", "Сервер не разрешает этот адрес. Проверьте адрес и порт."
             )

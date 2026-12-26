@@ -68,6 +68,74 @@ def test_emulator_login_and_websocket(client):
     assert client.get("/api/me").status_code == 401
 
 
+def test_lan_network_change_without_restart(test_schema, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+
+    monkeypatch.setenv("LAN_PORT", "8090")
+    monkeypatch.setenv("LAN_HOST", "Laptop.local")
+    data = {"username": name(), "password": PASS}
+    with TestClient(create_app(), headers={"x-imsit-request": "1"}) as client:
+        for host in ("192.168.0.25", "10.25.0.44", "172.20.10.2", "laptop.local"):
+            origin = f"http://{host}:8090"
+            client.base_url = origin
+            client.headers["origin"] = origin
+            if host == "192.168.0.25":
+                registration = client.post("/api/register", json=data)
+                assert registration.status_code == 201
+            assert client.post("/api/login", json=data).status_code == 200
+            assert client.get("/api/me").json() == registration.json()
+            with client.websocket_connect(f"ws://{host}:8090/api/events") as socket:
+                assert socket.receive_json()["type"] == "heartbeat"
+            assert client.post("/api/logout").status_code == 204
+
+
+def test_lan_origin_restrictions(test_schema, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+
+    monkeypatch.setenv("LAN_PORT", "8080")
+    home = "192.168.0.25:8080"
+    with TestClient(create_app(), headers={"x-imsit-request": "1"}) as client:
+        for host, origin in [
+            (home, "http://192.168.0.26:8080"),
+            (home, "http://localhost:8080"),
+            (home, "http://192.168.0.25:8090"),
+            (home, "https://192.168.0.25:8080"),
+            (home, "null"),
+            ("10.0.0.3:8090", "http://10.0.0.3:8090"),
+            ("172.32.0.1:8080", "http://172.32.0.1:8080"),
+            ("203.0.113.1:8080", "http://203.0.113.1:8080"),
+            ("other.local:8080", "http://other.local:8080"),
+            ("192.168.0.25.example.org:8080", "http://192.168.0.25.example.org:8080"),
+        ]:
+            client.headers["origin"] = origin
+            response = client.post(f"http://{host}/api/login", json={})
+            assert response.status_code == 403
+            assert response.json()["error"]["code"] == "csrf"
+            with pytest.raises(WebSocketDisconnect) as exc:
+                with client.websocket_connect(f"ws://{host}/api/events"):
+                    pass
+            assert exc.value.code == 1008
+
+        client.headers["origin"] = f"http://{home}"
+        del client.headers["x-imsit-request"]
+        response = client.post(f"http://{home}/api/login", json={})
+        assert response.status_code == 403
+        assert response.json()["error"]["code"] == "csrf"
+        assert "access-control-allow-origin" not in response.headers
+
+
+def test_lan_is_opt_in(client):
+    origin = "http://192.168.0.25:8080"
+    client.headers["origin"] = origin
+    assert client.post(f"{origin}/api/login", json={}).status_code == 403
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with client.websocket_connect("ws://192.168.0.25:8080/api/events"):
+            pass
+    assert exc.value.code == 1008
+
+
 def test_explicit_origin_list_excludes_emulator(test_schema, monkeypatch):
     from fastapi.testclient import TestClient
     from app.main import create_app

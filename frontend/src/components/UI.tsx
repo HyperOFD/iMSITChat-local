@@ -30,10 +30,14 @@ export function SiteHeader({
     <header className="site-head">
       <div className="identity">
         <Brand />
-        {online === undefined ? (
+        {online === undefined && (
           <span className="product-kind">Личные сообщения</span>
-        ) : (
-          <Status online={online} />
+        )}
+        {online === false && (
+          <span className="status" role="status">
+            <i aria-hidden="true" />
+            Подключение…
+          </span>
         )}
       </div>
       <div className="head-actions">
@@ -77,14 +81,6 @@ export function Avatar({ name }: { name: string }) {
   return (
     <span aria-hidden="true" className={"avatar tone-" + tone}>
       {name.slice(0, 2).toUpperCase()}
-    </span>
-  );
-}
-export function Status({ online }: { online: boolean }) {
-  return (
-    <span className={"status " + (online ? "" : "offline")}>
-      <i />
-      {online ? "На связи" : "Подключение…"}
     </span>
   );
 }

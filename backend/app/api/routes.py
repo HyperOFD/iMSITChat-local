@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 from typing import Annotated
 from anyio import CancelScope
 from pydantic import ValidationError
@@ -24,6 +25,8 @@ from app.core.config import (
 )
 from app.core.db import DB, Sessions
 from app.core.errors import Problem
+from app.core.http import lan_origin, origin_allowed
+from fastapi.responses import PlainTextResponse
 from app.core.security import token_digest
 from app.realtime.hub import Client
 from app.schemas.chat import (
@@ -59,6 +62,17 @@ Me = Annotated[Account, Depends(current)]
 async def health(db: DB):
     await health_service.check(db)
     return {"status": "ok"}
+
+
+@router.get("/discovery", response_class=PlainTextResponse)
+async def identify(request: Request, nonce: str = ""):
+    identity = request.app.state.identity
+    origin = lan_origin(request, numeric_only=True)
+    if not identity or not origin:
+        raise Problem(404, "not_found", "Поиск сервера недоступен.")
+    if not re.fullmatch("[0-9a-f]{32}", nonce):
+        raise Problem(400, "validation", "Некорректный запрос поиска.")
+    return identity.proof(nonce, origin)
 
 
 @router.post("/register", response_model=Account, status_code=201)
@@ -155,7 +169,7 @@ async def send(did: DialogID, data: NewMessage, request: Request, db: DB, me: Me
 
 @router.websocket("/events")
 async def events(ws: WebSocket):
-    if ws.headers.get("origin") not in ws.app.state.origins:
+    if not origin_allowed(ws):
         await ws.close(code=1008)
         return
     handshakes = ws.app.state.limits

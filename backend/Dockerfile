@@ -14,5 +14,6 @@ CMD ["pytest", "-q", "-p", "no:cacheprovider"]
 
 FROM base AS runtime
 COPY . .
+RUN install -d -m 0700 -o chat -g chat /home/chat/discovery
 USER chat
 CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --ws-max-size 4096 --no-access-log --no-proxy-headers"]

@@ -1,11 +1,11 @@
 import { useLayoutEffect, useState } from "react";
-import { ChevronDown, Monitor, Moon, Sun } from "lucide-react";
+import { Moon, Sun, SunMoon } from "lucide-react";
 
 type Theme = "system" | "light" | "dark";
 const storageKey = "imsit.theme";
 const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
 const themes = {
-  system: { label: "Системная тема", icon: Monitor },
+  system: { label: "Системная тема", icon: SunMoon },
   light: { label: "Светлая тема", icon: Sun },
   dark: { label: "Тёмная тема", icon: Moon },
 } as const;
@@ -52,10 +52,8 @@ export function ThemePicker() {
 
   const { label, icon: Icon } = themes[theme];
   return (
-    <label className="theme-picker" title={label}>
-      <Icon size={16} aria-hidden="true" />
-      <span>{label}</span>
-      <ChevronDown size={13} aria-hidden="true" />
+    <label className="theme-picker icon-btn" title={label}>
+      <Icon size={19} aria-hidden="true" />
       <select
         aria-label="Тема оформления"
         value={theme}
@@ -69,9 +67,11 @@ export function ThemePicker() {
           }
         }}
       >
-        <option value="system">Системная тема</option>
-        <option value="light">Светлая тема</option>
-        <option value="dark">Тёмная тема</option>
+        {Object.entries(themes).map(([value, item]) => (
+          <option key={value} value={value}>
+            {item.label}
+          </option>
+        ))}
       </select>
     </label>
   );

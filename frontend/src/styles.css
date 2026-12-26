@@ -182,7 +182,8 @@ textarea::placeholder {
 .identity,
 .brand,
 .head-actions,
-.theme-picker,
+.account,
+.message-who,
 .status,
 .peer-activity,
 .side-title,
@@ -242,7 +243,6 @@ textarea::placeholder {
 .head-actions {
   gap: var(--s2);
 }
-.theme-picker,
 .icon-btn,
 .add,
 .send {
@@ -251,13 +251,6 @@ textarea::placeholder {
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-sm);
-}
-.theme-picker {
-  min-height: 38px;
-  gap: var(--s2);
-  padding: 0 var(--s3);
-  font-size: var(--text-xs);
-  color: var(--secondary-ink);
 }
 .theme-picker select {
   position: absolute;
@@ -281,8 +274,7 @@ textarea::placeholder {
 .add {
   color: var(--secondary-ink);
 }
-.icon-btn:hover,
-.theme-picker:hover {
+.icon-btn:hover {
   background: var(--hover);
   color: var(--ink);
 }
@@ -291,6 +283,15 @@ textarea::placeholder {
   width: 1px;
   background: var(--line);
   margin: 0 var(--s1);
+}
+.account {
+  min-width: 0;
+  gap: var(--s2);
+}
+.account .avatar {
+  width: 30px;
+  height: 30px;
+  font-size: 11px;
 }
 .user-name {
   max-width: 15vw;
@@ -314,7 +315,6 @@ textarea::placeholder {
 .status {
   white-space: nowrap;
 }
-.status i,
 .peer-activity i,
 .peer-avatar i {
   border-radius: 50%;
@@ -326,7 +326,8 @@ textarea::placeholder {
   height: 6px;
   flex: none;
 }
-.status.offline i {
+.status i {
+  border-radius: 50%;
   background: var(--accent);
 }
 
@@ -841,10 +842,17 @@ textarea::placeholder {
     var(--radius-lg);
 }
 .message-who {
+  gap: 6px;
   color: var(--secondary-ink);
   font-size: var(--text-xs);
   font-weight: 570;
   overflow-wrap: anywhere;
+}
+.message-who .avatar {
+  width: 23px;
+  height: 23px;
+  font-size: 10px;
+  box-shadow: 0 0 0 1px var(--surface);
 }
 .own .message-who {
   color: var(--accent-ink);
@@ -963,11 +971,6 @@ textarea::placeholder {
 }
 
 /* Narrow layouts keep back navigation, drafts and lists in their own panels. */
-@media (max-width: 900px) {
-  .workspace .theme-picker span {
-    display: none;
-  }
-}
 @media (max-width: 700px) {
   :root {
     --header-h: 60px;
@@ -989,16 +992,17 @@ textarea::placeholder {
   .head-divider {
     display: none;
   }
-  .workspace .theme-picker {
-    padding-inline: var(--s2);
+  .account {
+    gap: 6px;
+    margin-inline: var(--s1);
   }
-  .workspace .theme-picker > svg:last-of-type {
-    display: none;
+  .account .avatar {
+    width: 28px;
+    height: 28px;
   }
   .user-name {
     font-size: var(--text-xs);
-    max-width: 18vw;
-    margin-inline: var(--s1);
+    max-width: 24vw;
   }
   .auth-layout {
     display: flex;
@@ -1088,9 +1092,15 @@ textarea::placeholder {
 }
 @media (max-width: 500px) {
   .workspace .site-head {
-    flex-wrap: wrap;
+    padding-inline: var(--s3);
+    gap: var(--s1);
+  }
+  .workspace .brand {
+    font-size: 18px;
+    gap: var(--s1);
   }
   .workspace .identity {
+    flex: none;
     flex-direction: column;
     align-items: flex-start;
     gap: 2px;
@@ -1101,11 +1111,11 @@ textarea::placeholder {
     border: 0;
     font-size: 0.6875rem;
   }
-  .workspace .theme-picker {
-    min-width: 36px;
-  }
   .workspace .icon-btn {
     width: 36px;
+  }
+  .account {
+    margin-inline: 2px;
   }
   .side-title .add,
   .search-box {
@@ -1115,12 +1125,12 @@ textarea::placeholder {
     width: 44px;
   }
 }
-@media (max-width: 370px) {
-  .workspace .site-head {
-    padding-inline: 10px;
+@media (max-width: 389px) {
+  .workspace .brand > span:last-child {
+    @apply sr-only;
   }
-  .user-name {
-    max-width: 12vw;
+  .identity .status {
+    margin-left: 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {

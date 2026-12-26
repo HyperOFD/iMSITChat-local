@@ -159,8 +159,9 @@ export function Workspace({
       <SiteHeader online={online}>
         <ServerSettings compact />
         <span className="head-divider" />
-        <span className="user-name" title={"@" + user.username}>
-          @{user.username}
+        <span className="account" title={"@" + user.username}>
+          <Avatar name={user.username} />
+          <span className="user-name">@{user.username}</span>
         </span>
         {user.role === "admin" && (
           <a

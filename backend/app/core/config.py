@@ -18,6 +18,22 @@ def allowed_origins():
     )
 
 
+def lan_port() -> int | None:
+    if not (raw := os.getenv("LAN_PORT")):
+        return None
+    port = int(raw)
+    if not 1 <= port <= 65535:
+        raise ValueError("Некорректный порт локальной сети")
+    return port
+
+
+def lan_host() -> str:
+    host = os.getenv("LAN_HOST", "").strip().lower()
+    if host and not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local", host):
+        raise ValueError("Укажите локальное имя компьютера вида computer.local")
+    return host
+
+
 TRUSTED_PROXY_CIDRS = tuple(
     ip_network(value.strip())
     for value in os.getenv("TRUSTED_PROXY_CIDRS", "127.0.0.1/32,::1/128").split(",")

@@ -29,7 +29,10 @@ async function register(page, username) {
   await page.getByLabel("Пароль", { exact: true }).fill("Android QA " + suffix);
   await page.getByRole("button", { name: "Создать аккаунт" }).click();
   await expect(page.getByRole("heading", { name: "Диалоги" })).toBeVisible();
-  await expect(page.getByText("На связи", { exact: true })).toBeVisible();
+  await expect(page.locator(".site-head .identity")).toHaveText("iMSITChat");
+  await expect(page.locator(".account .avatar")).toHaveText(
+    username.slice(0, 2).toUpperCase(),
+  );
 }
 const suffix = Date.now().toString(36);
 const phoneName = "android_" + suffix;
@@ -62,6 +65,7 @@ try {
   await expect(phone.locator(".bubble p").last()).toHaveText(
     "Ответ с компьютера",
   );
+  await expect(phone.locator(".message-who .avatar")).toHaveText(["AN", "DE"]);
   const activity = desktop.locator(".peer-activity");
   await expect(activity).toHaveText("В сети");
   await device.shell("input keyevent KEYCODE_HOME");

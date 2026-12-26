@@ -1,17 +1,22 @@
+import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import router
-from app.core.config import allowed_origins
+from app.core.config import allowed_origins, lan_host, lan_port
 from app.core.db import engine
+from app.core.discovery import discovery
 from app.core.http import install_http
 from app.realtime.hub import Hub
 
 
 @asynccontextmanager
 async def lifespan(app):
-    yield
-    await engine.dispose()
+    try:
+        async with discovery(app):
+            yield
+    finally:
+        await engine.dispose()
 
 
 def create_app():
@@ -25,6 +30,10 @@ def create_app():
     )
     app.state.hub = Hub()
     app.state.origins = allowed_origins()
+    app.state.lan_port = lan_port()
+    app.state.lan_host = lan_host()
+    app.state.discovery_dir = os.getenv("LAN_DISCOVERY_DIR")
+    app.state.identity = None
     app.include_router(router)
     install_http(app)
     app.add_middleware(

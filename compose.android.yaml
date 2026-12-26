@@ -1,9 +1,14 @@
-# Optional Wi-Fi access for the Android client. Set ANDROID_LAN_IP to the computer's LAN address.
+# Только для доверенной сети. Порт остаётся доступен и после смены адреса по DHCP.
 services:
   frontend:
-    ports: !override
-      - "127.0.0.1:${CHAT_PORT:-8080}:80"
-      - "${ANDROID_LAN_IP:?Set ANDROID_LAN_IP in .env}:${CHAT_PORT:-8080}:80"
+    ports: !override ["0.0.0.0:${CHAT_PORT:-8080}:80"]
   backend:
+    ports: ["0.0.0.0:45871:45871/udp"]
+    volumes:
+      - lan_identity:/home/chat/discovery
     environment:
-      ALLOWED_ORIGINS: "http://localhost:${CHAT_PORT:-8080},http://127.0.0.1:${CHAT_PORT:-8080},http://10.0.2.2:${CHAT_PORT:-8080},http://${ANDROID_LAN_IP:?Set ANDROID_LAN_IP in .env}:${CHAT_PORT:-8080}"
+      LAN_PORT: "${CHAT_PORT:-8080}"
+      LAN_HOST: "${CHAT_LAN_HOST:-}"
+      LAN_DISCOVERY_DIR: /home/chat/discovery
+volumes:
+  lan_identity:

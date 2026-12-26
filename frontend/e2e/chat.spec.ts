@@ -14,7 +14,7 @@ async function signup(page: Page, name: string) {
     .fill("password for local E2E");
   await page.getByRole("button", { name: "Создать аккаунт" }).click();
   await expect(page.getByRole("heading", { name: "Диалоги" })).toBeVisible();
-  await expect(page.getByText("На связи", { exact: true })).toBeVisible();
+  await expect(page.locator(".site-head .identity")).toHaveText("iMSITChat");
 }
 test("Два браузера, доставка, мобильная навигация, восстановление и черновик", async ({
   browser,
@@ -32,6 +32,9 @@ test("Два браузера, доставка, мобильная навига
   try {
     await signup(a, nameA);
     await signup(b, nameB);
+    await expect(a.locator(".account .avatar")).toHaveText("AL");
+    await expect(b.locator(".account .avatar")).toHaveText("BO");
+    await expect(b.locator(".account .user-name")).toHaveText("@" + nameB);
     await a.getByRole("button", { name: "Новый диалог" }).click();
     await a.getByLabel("Поиск собеседника").fill(nameB);
     await a.getByRole("button", { name: nameB, exact: true }).click();
@@ -50,6 +53,8 @@ test("Два браузера, доставка, мобильная навига
     await b.getByRole("button", { name: "Отправить сообщение" }).click();
     await expect(a.locator(".bubble p").last()).toHaveText("Ответ с телефона");
     await expect(a.locator(".bubble p")).toHaveCount(2);
+    await expect(a.locator(".message-who .avatar")).toHaveText(["AL", "BO"]);
+    await expect(b.locator(".message-who .avatar")).toHaveText(["AL", "BO"]);
     await expect(status).toHaveText("В сети");
     await a.route("**/api/dialogs/*/messages", (route) =>
       route.request().method() === "POST" ? route.abort() : route.continue(),
@@ -65,7 +70,7 @@ test("Два браузера, доставка, мобильная навига
     await draft.fill("Пока вы были офлайн");
     await draft.press("Enter");
     await bob.setOffline(false);
-    await expect(b.getByText("На связи", { exact: true })).toBeVisible();
+    await expect(b.locator(".site-head .identity")).toHaveText("iMSITChat");
     await expect(b.locator(".bubble p").last()).toHaveText(
       "Пока вы были офлайн",
     );
@@ -280,7 +285,7 @@ test("DOM объявляет входящее сообщение один раз
   const log = page.getByRole("log", { name: "История сообщений" });
   try {
     await expect(log).toBeVisible();
-    await expect(page.getByText("На связи", { exact: true })).toBeVisible();
+    await expect(page.locator(".site-head .identity")).toHaveText("iMSITChat");
     observed = await log.evaluateHandle((el) => {
       const additions: string[] = [];
       new MutationObserver((changes) => {

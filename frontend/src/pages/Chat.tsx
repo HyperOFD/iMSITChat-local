@@ -288,7 +288,10 @@ export function Chat({
                 <div className={"message " + (own ? "own" : "incoming")}>
                   <div className="bubble">
                     <span className="message-who">
-                      {own ? "Вы" : dialog.peer.username}
+                      <Avatar
+                        name={own ? user.username : dialog.peer.username}
+                      />
+                      <span>{own ? "Вы" : dialog.peer.username}</span>
                     </span>
                     <p>{m.body}</p>
                     <time

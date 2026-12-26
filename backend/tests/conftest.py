@@ -31,6 +31,9 @@ def test_schema():
         env.setenv("DATABASE_URL", raw)
         env.setenv("DB_SCHEMA", schema)
         env.delenv("ALLOWED_ORIGINS", raising=False)
+        env.delenv("LAN_PORT", raising=False)
+        env.delenv("LAN_HOST", raising=False)
+        env.delenv("LAN_DISCOVERY_DIR", raising=False)
         asyncio.run(ddl(f'CREATE SCHEMA "{schema}"'))
         try:
             root = Path(__file__).resolve().parents[1]

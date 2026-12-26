@@ -16,6 +16,29 @@ def test_explicit_origins_replace_defaults_and_match_webview(monkeypatch):
     assert allowed_origins() == ("http://10.0.2.2", "http://192.168.1.25:8090")
 
 
+@pytest.mark.parametrize("host", ["192.168.0.25", "192.168.0.25:80"])
+def test_lan_default_http_port(host):
+    from app.core.http import origin_allowed
+
+    state = SimpleNamespace(origins=(), lan_port=80, lan_host="")
+    connection = SimpleNamespace(
+        app=SimpleNamespace(state=state),
+        headers={"host": host, "origin": "http://192.168.0.25"},
+    )
+    assert origin_allowed(connection)
+    connection.headers["host"] = "192.168.0.25:8080"
+    assert not origin_allowed(connection)
+
+
+@pytest.mark.parametrize("host", ["*.local", "laptop.local.example.org", "localhost:8080"])
+def test_lan_name_must_be_one_local_host(monkeypatch, host):
+    from app.core.config import lan_host
+
+    monkeypatch.setenv("LAN_HOST", host)
+    with pytest.raises(ValueError):
+        lan_host()
+
+
 def test_argon2id_salted_password():
     a, b = hasher.hash("test-password"), hasher.hash("test-password")
     assert a.startswith("$argon2id$") and a != b
