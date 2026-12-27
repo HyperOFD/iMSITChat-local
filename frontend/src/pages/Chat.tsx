@@ -13,6 +13,8 @@ import {
   CornerDownLeft,
   MailOpen,
   ArrowUp,
+  Paperclip,
+  ImagePlus,
 } from "lucide-react";
 import {
   api,
@@ -20,11 +22,26 @@ import {
   dateLabel,
   explain,
   mergeMessages,
+  previewText,
+  uploadAttachment,
+  type UploadKind,
+  type Photo,
   type Dialog,
   type History,
   type Message,
   type User,
 } from "../api/client";
+import {
+  AttachmentPreview,
+  FileCard,
+  PhotoTile,
+  PhotoViewer,
+  photoFormats,
+  operationId,
+  type Draft,
+} from "../features/Photos";
+import { AttachmentSheet } from "../features/AttachmentSheet";
+import { reduceMotion } from "../features/useModal";
 import { Avatar, ErrorBox, IconButton } from "../components/UI";
 
 import {
@@ -43,7 +60,8 @@ interface Props {
   revision: number;
   onSaved: (m: Message) => void;
   listener: RefObject<((m: Message) => void) | null>;
-  drafts: Map<number, string>;
+  draft: Draft;
+  updateDraft: (id: number, draft?: Draft) => void;
 }
 export function Chat({
   heading,
@@ -54,7 +72,8 @@ export function Chat({
   sendTyping,
   onSaved,
   listener,
-  drafts,
+  draft,
+  updateDraft,
 }: Props) {
   const typing = useTyping(dialog.id, sendTyping);
   const [items, setItems] = useState<Message[]>([]),
@@ -62,14 +81,27 @@ export function Chat({
     [loading, setLoading] = useState(true),
     [older, setOlder] = useState(false);
   const [error, setError] = useState(""),
-    [body, setBody] = useState(drafts.get(dialog.id) ?? ""),
-    [sending, setSending] = useState(false),
+    [viewing, setViewing] = useState<Photo | null>(null),
+    [picking, setPicking] = useState<HTMLButtonElement | null>(null),
+    [dragging, setDragging] = useState(false),
     [unseen, setUnseen] = useState(false),
     [retry, setRetry] = useState(0);
   const scroll = useRef<HTMLDivElement>(null),
     follow = useRef(true),
     forceScroll = useRef(true),
     lock = useRef(false);
+  const { body, attachment, sending } = draft;
+  const file = attachment?.file;
+  const incoming = useRef<number | null>(null);
+  const scrollMotion = useRef<Animation | undefined>(undefined);
+  useLayoutEffect(() => {
+    const el = scroll.current!;
+    const size = new ResizeObserver(() => {
+      if (follow.current) el.scrollTop = el.scrollHeight;
+    });
+    size.observe(el);
+    return () => size.disconnect();
+  }, []);
   const generation = useRef(0);
   const loaded = useRef(items);
   useLayoutEffect(() => {
@@ -84,6 +116,7 @@ export function Chat({
       if (msg.dialog_id !== dialog.id) return;
       if (known.current.has(msg.id)) return;
       known.current.add(msg.id);
+      incoming.current = msg.id;
       if (msg.sender_id !== user.id) setAnnouncements((old) => [...old, msg]);
       if (msg.sender_id === user.id || follow.current)
         forceScroll.current = true;
@@ -151,10 +184,35 @@ export function Chat({
         el.scrollTop += target.getBoundingClientRect().top - anchor.current.top;
       anchor.current = null;
     } else if (forceScroll.current) {
+      scrollMotion.current?.cancel();
+      const before = el.scrollTop;
       el.scrollTop = el.scrollHeight;
+      if (incoming.current && !reduceMotion()) {
+        const shift = el.scrollTop - before;
+        const motion = { duration: 255, easing: "cubic-bezier(.22,.78,.2,1)" };
+        if (shift > 0 && shift < el.clientHeight)
+          scrollMotion.current = el.firstElementChild?.animate(
+            [
+              { transform: "translateY(" + shift + "px)" },
+              { transform: "none" },
+            ],
+            motion,
+          );
+        el.querySelector(
+          '[data-mid="' + incoming.current + '"] .bubble',
+        )?.animate(
+          [
+            { opacity: 0, transform: "translateY(6px) scale(.96)" },
+            { opacity: 1, transform: "none" },
+          ],
+          motion,
+        );
+      }
+      follow.current = true;
       forceScroll.current = false;
       setUnseen(false);
     }
+    incoming.current = null;
   }, [items]);
   function rememberPosition() {
     const el = scroll.current;
@@ -190,34 +248,133 @@ export function Chat({
       if (gen === generation.current) setOlder(false);
     }
   }
+  useLayoutEffect(() => {
+    const input = draftBox.current;
+    if (!input) return;
+    input.style.height = "auto";
+    input.style.height = input.scrollHeight + "px";
+  }, [body]);
+  function pick(candidate: File, kind: UploadKind) {
+    if (sending) return;
+    let reason = "";
+    if (!candidate.size) reason = "Выберите непустой файл.";
+    else if (kind === "photo" && !photoFormats.includes(candidate.type))
+      reason = "Выберите фотографию JPEG, PNG или WebP.";
+    else if (candidate.size > 15 * 1024 * 1024)
+      reason = "Вложение должно быть не больше 15 МБ.";
+    setError("");
+    updateDraft(
+      dialog.id,
+      reason
+        ? { ...draft, error: reason }
+        : {
+            body,
+            attachment: { file: candidate, kind, clientId: operationId() },
+          },
+    );
+    if (window.matchMedia("(pointer:fine)").matches) draftBox.current?.focus();
+  }
+  function choose(files: FileList) {
+    if (sending || !files.length) return;
+    if (files.length !== 1) {
+      updateDraft(dialog.id, {
+        ...draft,
+        error: "Выберите одно вложение для сообщения.",
+      });
+      return;
+    }
+    pick(files[0], photoFormats.includes(files[0].type) ? "photo" : "file");
+  }
+  useEffect(() => {
+    function paste(event: ClipboardEvent) {
+      if (viewing || picking || !event.clipboardData?.files.length) return;
+      if (event.target instanceof HTMLInputElement) return;
+      event.preventDefault();
+      choose(event.clipboardData.files);
+    }
+    document.addEventListener("paste", paste);
+    return () => document.removeEventListener("paste", paste);
+  });
   async function send(e?: FormEvent) {
     e?.preventDefault();
-    if (lock.current || !body.trim()) return;
+    if (lock.current || sending || (!file && !body.trim())) return;
     if ([...body].length > 4000) {
       setError("Сообщение длиннее 4000 символов.");
       return;
     }
     typing.stop();
     lock.current = true;
-    setSending(true);
+    const upload = attachment ? new AbortController() : undefined;
+    const active = {
+      ...draft,
+      sending: true,
+      upload,
+      progress: 0,
+      error: undefined,
+    };
+    updateDraft(dialog.id, active);
     setError("");
     try {
-      const msg = await api<Message>("/dialogs/" + dialog.id + "/messages", {
-        body,
-      });
+      const msg =
+        attachment && upload
+          ? await uploadAttachment(
+              dialog.id,
+              attachment.kind,
+              attachment.file,
+              body,
+              attachment.clientId,
+              upload.signal,
+              (progress) => updateDraft(dialog.id, { ...active, progress }),
+            )
+          : await api<Message>("/dialogs/" + dialog.id + "/messages", { body });
       onSaved(msg);
-      drafts.delete(dialog.id);
-      setBody("");
+      updateDraft(dialog.id);
       draftBox.current?.focus();
     } catch (e) {
-      setError(explain(e));
+      updateDraft(dialog.id, { ...draft, error: explain(e) });
     } finally {
       lock.current = false;
-      setSending(false);
     }
   }
   return (
-    <section className="chat">
+    <section
+      className="chat"
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        if (!sending) setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (
+          e.relatedTarget instanceof Node &&
+          e.currentTarget.contains(e.relatedTarget)
+        )
+          return;
+        setDragging(false);
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.files.length) return;
+        e.preventDefault();
+        setDragging(false);
+        choose(e.dataTransfer.files);
+      }}
+    >
+      {dragging && (
+        <div className="photo-drop">
+          <ImagePlus size={32} />
+          Перетащите фото или файл сюда
+        </div>
+      )}
+      {picking && (
+        <AttachmentSheet
+          anchor={picking}
+          onPick={pick}
+          onClose={() => setPicking(null)}
+        />
+      )}
+      {viewing && (
+        <PhotoViewer photo={viewing} onClose={() => setViewing(null)} />
+      )}
       <div className="chat-head">
         <span className="mobile-back">
           <IconButton
@@ -248,8 +405,12 @@ export function Chat({
         aria-live="polite"
         aria-relevant="additions"
         ref={scroll}
+        onWheel={() => scrollMotion.current?.cancel()}
+        onTouchStart={() => scrollMotion.current?.cancel()}
         onScroll={() => {
           const el = scroll.current!;
+          // A translated list can briefly extend scrollHeight while sliding in.
+          if (scrollMotion.current?.playState === "running") return;
           follow.current =
             el.scrollHeight - el.scrollTop - el.clientHeight < 75;
           if (follow.current) setUnseen(false);
@@ -293,7 +454,23 @@ export function Chat({
                       />
                       <span>{own ? "Вы" : dialog.peer.username}</span>
                     </span>
-                    <p>{m.body}</p>
+                    {m.files?.length ? (
+                      m.files.map((file) => (
+                        <FileCard file={file} key={file.id} />
+                      ))
+                    ) : m.attachments?.length ? (
+                      m.attachments.map((photo) => (
+                        <div key={photo.id} className="photo-message">
+                          <PhotoTile
+                            photo={photo}
+                            open={() => setViewing(photo)}
+                          />
+                          {photo.caption && <p>{photo.caption}</p>}
+                        </div>
+                      ))
+                    ) : (
+                      <p>{m.body}</p>
+                    )}
                     <time
                       dateTime={m.created_at}
                       title={new Date(m.created_at).toLocaleString("ru-RU")}
@@ -309,7 +486,7 @@ export function Chat({
         <div className="sr-only">
           {announcements.map((m) => (
             <p key={m.id}>
-              {dialog.peer.username}: {m.body}
+              {dialog.peer.username}: {previewText(m)}
             </p>
           ))}
         </div>
@@ -319,32 +496,63 @@ export function Chat({
           <button
             className="new-messages"
             onClick={() => {
-              scroll.current?.scrollTo({ top: scroll.current.scrollHeight });
+              scroll.current?.scrollTo({
+                top: scroll.current.scrollHeight,
+                behavior: reduceMotion() ? "instant" : "smooth",
+              });
               setUnseen(false);
             }}
           >
             <ArrowDown size={15} /> Новые сообщения
           </button>
         )}
-        <ErrorBox message={error} />
+        <ErrorBox message={draft.error || error} />
         {error && !items.length && (
           <button className="text-link" onClick={() => setRetry((n) => n + 1)}>
             Обновить историю
           </button>
         )}
+        <div className={"preview-slot" + (file ? " expanded" : "")}>
+          <div>
+            {file && (
+              <AttachmentPreview
+                {...draft}
+                file={file}
+                onRemove={() => {
+                  updateDraft(dialog.id, { body });
+                  draftBox.current?.focus();
+                }}
+              />
+            )}
+          </div>
+        </div>
         <form onSubmit={send}>
+          <IconButton
+            label="Прикрепить"
+            aria-haspopup="dialog"
+            aria-expanded={!!picking}
+            disabled={sending}
+            onClick={(e) => setPicking(e.currentTarget)}
+          >
+            <Paperclip size={20} />
+          </IconButton>
           <textarea
             ref={draftBox}
             aria-label="Текст сообщения"
-            placeholder="Напишите сообщение…"
-            rows={2}
+            placeholder={file ? "Добавьте подпись…" : "Напишите сообщение…"}
+            rows={1}
             readOnly={sending}
             value={body}
             onBlur={typing.stop}
             onChange={(e) => {
               typing.change(e.target.value);
-              setBody(e.target.value);
-              drafts.set(dialog.id, e.target.value);
+              updateDraft(dialog.id, {
+                body: e.target.value,
+                attachment:
+                  attachment && draft.error
+                    ? { ...attachment, clientId: operationId() }
+                    : attachment,
+              });
             }}
             onKeyDown={(e) => {
               if (
@@ -360,7 +568,9 @@ export function Chat({
           <button
             className="send"
             aria-label="Отправить сообщение"
-            disabled={sending || !body.trim() || [...body].length > 4000}
+            disabled={
+              sending || (!file && !body.trim()) || [...body].length > 4000
+            }
           >
             <ArrowUp size={20} />
           </button>

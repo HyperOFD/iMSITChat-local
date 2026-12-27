@@ -111,3 +111,14 @@ class ProxyConfigTest(unittest.TestCase):
         custom = "https://chat.example.org"
         backend = config(ALLOWED_ORIGINS=custom)["services"]["backend"]
         self.assertEqual(backend["environment"]["ALLOWED_ORIGINS"], custom)
+
+    def test_only_backend_mounts_media(self):
+        for overlays in ([], ["compose.e2e.yaml"], ["compose.android.yaml"]):
+            result = config(*overlays)
+            self.assertIn("media", result["volumes"])
+            backend = result["services"]["backend"]
+            self.assertEqual(
+                [(name, mount["target"]) for name, service in result["services"].items()
+                 for mount in service.get("volumes", []) if mount["source"] == "media"],
+                [("backend", backend["environment"]["MEDIA_DIR"])]
+            )

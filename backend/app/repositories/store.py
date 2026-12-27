@@ -1,7 +1,7 @@
 from sqlalchemy import case, delete, or_, select, true, update, func
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import aliased
-from app.models.entities import Dialog, LoginSession, Message, User
+from app.models.entities import Attachment, Dialog, LoginSession, Message, User
 
 
 async def ping(db):
@@ -16,10 +16,29 @@ def add_session(db, digest, uid, expires_at):
     db.add(LoginSession(digest=digest, user_id=uid, expires_at=expires_at))
 
 
-def add_message(db, did, uid, body):
-    message = Message(dialog_id=did, sender_id=uid, body=body)
+def add_message(db, did, uid, body, *, client_id=None, attachments=None):
+    message = Message(
+        dialog_id=did, sender_id=uid, body=body, client_id=client_id, uploads=attachments or []
+    )
     db.add(message)
     return message
+
+
+async def message_by_operation(db, did, uid, client_id):
+    return await db.scalar(
+        select(Message).where(
+            Message.dialog_id == did, Message.sender_id == uid, Message.client_id == client_id
+        )
+    )
+
+
+async def member_attachment(db, uid, aid):
+    return await db.scalar(
+        select(Attachment)
+        .join(Message, Attachment.message_id == Message.id)
+        .join(Dialog, Message.dialog_id == Dialog.id)
+        .where(Attachment.id == aid, or_(Dialog.first_id == uid, Dialog.second_id == uid))
+    )
 
 
 async def create_user(db, name, encoded, role):

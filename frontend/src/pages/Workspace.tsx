@@ -18,6 +18,7 @@ import {
   api,
   clock,
   explain,
+  previewText,
   type Dialog,
   type Message,
   type User,
@@ -35,6 +36,8 @@ import { activityLabel } from "../features/activity";
 import { useEvents } from "../features/useEvents";
 import { Admin } from "./Admin";
 import { Chat } from "./Chat";
+import type { Draft } from "../features/Photos";
+import { reduceMotion } from "../features/useModal";
 
 export function Workspace({
   user,
@@ -52,8 +55,23 @@ export function Workspace({
     [query, setQuery] = useState(""),
     [leaving, setLeaving] = useState(false);
   const listener = useRef<((m: Message) => void) | null>(null),
-    drafts = useRef(new Map<number, string>()),
     fetchId = useRef(0);
+  const [drafts, setDrafts] = useState(new Map<number, Draft>());
+  const pending = useRef(new Map<number, AbortController>());
+  useEffect(() => {
+    const uploads = pending.current;
+    return () => uploads.forEach((upload) => upload.abort());
+  }, []);
+  function updateDraft(id: number, draft?: Draft) {
+    if (draft?.upload) pending.current.set(id, draft.upload);
+    else pending.current.delete(id);
+    setDrafts((old) => {
+      const next = new Map(old);
+      if (draft) next.set(id, draft);
+      else next.delete(id);
+      return next;
+    });
+  }
   const rows = useRef(dialogs);
   rows.current = dialogs;
   const refresh = useCallback(async () => {
@@ -137,6 +155,37 @@ export function Workspace({
   const filtered = dialogs.filter((d) =>
     d.peer.username.includes(query.trim().toLowerCase()),
   );
+  // Animate a conversation moving up when its latest message changes. Layout
+  // offsets are independent of scroll and of the previous animation's transform.
+  const list = useRef<HTMLDivElement>(null);
+  const positions = useRef(new Map<string, number>());
+  useLayoutEffect(() => {
+    const container = list.current;
+    const before = positions.current;
+    const next = new Map<string, number>();
+    positions.current = next;
+    if (!container?.clientHeight || query || reduceMotion()) return;
+    for (const row of container.querySelectorAll<HTMLAnchorElement>(
+      ".dialog-row",
+    )) {
+      const top = row.offsetTop;
+      next.set(row.hash, top);
+      const old = before.get(row.hash);
+      if (
+        old === undefined ||
+        top === old ||
+        Math.abs(old - top) > container.clientHeight
+      )
+        continue;
+      row.animate(
+        [
+          { transform: "translateY(" + (old - top) + "px)" },
+          { transform: "none" },
+        ],
+        { duration: 255, easing: "cubic-bezier(.2,.8,.2,1)" },
+      );
+    }
+  }, [dialogs, query, route, loading]);
   async function leave() {
     setLeaving(true);
     try {
@@ -228,7 +277,7 @@ export function Workspace({
                     onChange={(e) => setQuery(e.target.value)}
                   />
                 </label>
-                <div className="side-list">
+                <div ref={list} className="side-list">
                   {loading ? (
                     <p className="side-empty">Загрузка диалогов…</p>
                   ) : filtered.length ? (
@@ -264,7 +313,7 @@ export function Workspace({
                               : d.last_message
                                 ? (d.last_message.sender_id === user.id
                                     ? "Вы: "
-                                    : "") + d.last_message.body
+                                    : "") + previewText(d.last_message)
                                 : "Нет сообщений"}
                           </p>
                         </div>
@@ -303,7 +352,8 @@ export function Workspace({
               activity={activity[selected.id]}
               sendTyping={sendTyping}
               listener={listener}
-              drafts={drafts.current}
+              draft={drafts.get(selected.id) ?? { body: "" }}
+              updateDraft={updateDraft}
               onSaved={onMessage}
             />
           ) : did !== null && loading ? (

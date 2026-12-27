@@ -53,6 +53,36 @@ class Account(Peer):
     role: Literal["user", "admin"]
 
 
+class UploadDraft(Input):
+    client_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    caption: str = Field(default="", max_length=4000)
+
+    @field_validator("caption")
+    @classmethod
+    def valid_caption(cls, value):
+        return NewMessage.nonblank(value) if value.strip() else ""
+
+
+class AttachmentView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    type: Literal["photo"]
+    caption: str
+    mime_type: str
+    size: int
+    width: int
+    height: int
+
+
+class FileView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    type: Literal["file"]
+    caption: str
+    original_name: str
+    size: int
+
+
 class SavedMessage(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -60,6 +90,8 @@ class SavedMessage(BaseModel):
     sender_id: int
     body: str
     created_at: datetime
+    attachments: list[AttachmentView] = Field(default_factory=list)
+    files: list[FileView] = Field(default_factory=list)
 
 
 class DialogView(BaseModel):

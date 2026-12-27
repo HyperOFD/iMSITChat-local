@@ -615,3 +615,149 @@ def test_message_commit_failure(client, monkeypatch):
     assert client.post(path, headers=sender, json={"body": "unsaved"}).status_code == 500
     publish.assert_not_awaited()
     assert client.get(path, headers=recipient).json()["items"] == []
+
+
+def photo_upload():
+    from io import BytesIO
+    from PIL import Image
+
+    blob = BytesIO()
+    Image.new("RGB", (960, 540), "#496b70").save(blob, "PNG")
+    return {"file": ("sample.png", blob.getvalue(), "image/png")}
+
+
+def test_photo_delivery_privacy_and_retry(client, tmp_path):
+    from io import BytesIO
+    from PIL import Image
+    from app.core.db import Sessions
+    from app.models.entities import User
+
+    client.app.state.media_dir = tmp_path
+    a, ha = create(client)
+    b, hb = create(client)
+    outsider, hc = create(client)
+    did = dialog(client, ha, b)
+    path = f"/api/dialogs/{did}"
+    fields = {"client_id": uuid4().hex, "caption": "  подпись  "}
+    files = photo_upload()
+
+    def send(headers, data):
+        return client.post(path + "/photos", headers=headers, data=data, files=files)
+
+    async def promote():
+        async with Sessions() as db:
+            user = await db.get(User, outsider["id"])
+            user.role = "admin"
+            await db.commit()
+
+    client.portal.call(promote)
+    assert send(hc, fields).status_code == 404
+    assert send({}, fields).status_code == 401
+    assert send({**ha, "x-imsit-request": "0"}, fields).status_code == 403
+    assert send(ha, {**fields, "sender_id": 5}).status_code == 400
+    assert send(ha, {**fields, "caption": "a" * 4001}).status_code == 422
+    assert not list(tmp_path.iterdir())
+    with client.websocket_connect("/api/events", headers=hb) as ws:
+        assert ws.receive_json()["type"] == "heartbeat"
+        first = send(ha, fields)
+        assert first.status_code == 201
+        message = first.json()
+        assert message["body"] == "📷 Фотография" and message["sender_id"] == a["id"]
+        assert ws.receive_json() == {"type": "message.created", "message": message}
+        again = send(ha, fields)
+        assert again.status_code == 200 and again.json() == message
+        assert send(ha, {**fields, "caption": "изменена"}).status_code == 409
+        assert len(list(tmp_path.iterdir())) == 2
+        assert client.get(path + "/messages", headers=hb).json()["items"] == [message]
+        assert client.get("/api/dialogs", headers=ha).json()[0]["last_message"] == message
+        saved = send(hb, {"client_id": uuid4().hex}).json()
+        assert saved["attachments"][0]["caption"] == ""
+        assert ws.receive_json()["message"] == saved
+    (item,) = message["attachments"]
+    assert item["type"] == "photo" and item["caption"] == "подпись"
+    assert not {"source_digest", "storage_key", "thumbnail_key", "original_name"} & item.keys()
+    url = f"/api/attachments/{item['id']}"
+    for suffix in ("", "?thumbnail=true", "?download=true"):
+        assert client.get(url + suffix).status_code == 401
+        assert client.get(url + suffix, headers=hc).status_code == 404
+        for member in [ha, hb]:
+            response = client.get(url + suffix, headers=member)
+            assert response.headers["content-type"] == "image/webp"
+            assert response.headers["cache-control"] == "no-store"
+            with Image.open(BytesIO(response.content)) as img:
+                assert img.size == ((480, 270) if "thumbnail" in suffix else (960, 540))
+            if "download" in suffix:
+                assert "attachment" in response.headers["content-disposition"]
+
+
+def test_photo_invalid_data_and_rollback(client, tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    client.app.state.media_dir = tmp_path
+    _, ha = create(client)
+    b, hb = create(client)
+    path = f"/api/dialogs/{dialog(client, ha, b)}"
+    fields = {"client_id": uuid4().hex}
+
+    def send(files):
+        return client.post(path + "/photos", headers=ha, data=fields, files=files)
+
+    publish = AsyncMock()
+    monkeypatch.setattr(client.app.state.hub, "publish", publish)
+    assert send({"file": ("bad.jpg", b"bad", "image/jpeg")}).status_code == 422
+    assert (
+        send({"file": ("big.png", b"a" * (15 * 1024 * 1024 + 1), "image/png")}).status_code == 413
+    )
+    monkeypatch.setattr(AsyncSession, "commit", AsyncMock(side_effect=SQLAlchemyError()))
+    assert send(photo_upload()).status_code == 500
+    assert not list(tmp_path.iterdir())
+    publish.assert_not_awaited()
+    assert client.get(path + "/messages", headers=hb).json()["items"] == []
+
+
+def test_download_only_file_privacy_and_deduplication(client, tmp_path):
+    client.app.state.media_dir = tmp_path
+    assert client.get("/api/health").json()["uploads"] == ["photo", "file"]
+    _, ha = create(client)
+    b, hb = create(client)
+    _, outsider = create(client)
+    path = f"/api/dialogs/{dialog(client, ha, b)}"
+    fields = {"client_id": uuid4().hex, "caption": "  документ  "}
+    data = b"<html>file</html>"
+
+    def send(headers, name="example.html", payload=data):
+        files = {"file": (name, payload, "text/html")}
+        return client.post(path + "/files", headers=headers, data=fields, files=files)
+
+    assert send(outsider).status_code == 404
+    assert send(ha, payload=b"").status_code == 422
+    assert send(ha, payload=b"x" * (15 * 1024 * 1024 + 1)).status_code == 413
+    with client.websocket_connect("/api/events", headers=hb) as ws:
+        assert ws.receive_json()["type"] == "heartbeat"
+        first = send(ha)
+        assert first.status_code == 201
+        message = first.json()
+        assert ws.receive_json()["message"] == message
+        assert not message["attachments"]
+        assert message["body"] == "📎 example.html"
+        (item,) = message["files"]
+        assert item["original_name"] == "example.html" and item["caption"] == "документ"
+        assert not {"source_digest", "storage_key", "thumbnail_key"} & item.keys()
+        again = send(ha)
+        assert again.status_code == 200 and again.json() == message
+        assert send(ha, name="other.html").status_code == 409
+        assert send(ha, payload=b"changed").status_code == 409
+        assert len(list(tmp_path.iterdir())) == 1
+        assert client.get(path + "/messages", headers=hb).json()["items"] == [message]
+    url = f"/api/attachments/{item['id']}"
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers=outsider).status_code == 404
+    assert client.get(url + "?thumbnail=true", headers=ha).status_code == 404
+    for suffix in ("", "?download=true"):
+        response = client.get(url + suffix, headers=hb)
+        assert response.content == data
+        assert response.headers["content-type"] == "application/octet-stream"
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["content-disposition"].startswith("attachment;")

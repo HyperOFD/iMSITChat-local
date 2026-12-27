@@ -18,12 +18,14 @@ iniconfig==2.3.1
 Mako==1.4.3
 MarkupSafe==3.0.4
 packaging==26.3
+Pillow==13.0.0
 pluggy==1.7.0
 pycparser==3.12
 pydantic==2.14.3
 pydantic_core==2.50.4
 Pygments==2.21.0
 pytest==8.4.2
+python-multipart==0.0.37
 ruff==0.12.12
 SQLAlchemy==2.0.43
 starlette==0.47.3

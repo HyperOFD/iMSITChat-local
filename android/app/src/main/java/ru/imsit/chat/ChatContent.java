@@ -13,6 +13,7 @@ import java.io.InputStream;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Consumer;
 
 final class ChatContent extends WebViewClient {
     private final AssetManager assets;
@@ -20,8 +21,13 @@ final class ChatContent extends WebViewClient {
     private final Runnable openSettings;
 
     private final Runnable pageReady;
+    private final Consumer<Uri> saveAttachment;
+    private final DeviceGallery gallery;
 
-    ChatContent(AssetManager assets, ServerAddress server, Runnable openSettings, Runnable pageReady) {
+    ChatContent(AssetManager assets, ServerAddress server, Runnable openSettings, Runnable pageReady,
+                Consumer<Uri> saveAttachment, DeviceGallery gallery) {
+        this.saveAttachment = saveAttachment;
+        this.gallery = gallery;
         this.pageReady = pageReady;
         this.assets = assets;
         this.server = server;
@@ -48,6 +54,17 @@ final class ChatContent extends WebViewClient {
             openSettings.run();
             return true;
         }
+        if (request.isForMainFrame() && request.hasGesture()
+                && "imsitchat://gallery".equals(target.toString())) {
+            gallery.requestAccess();
+            return true;
+        }
+        if (request.isForMainFrame() && request.hasGesture() && "imsitchat".equals(target.getScheme())
+                && ("file".equals(target.getAuthority()) || "photo".equals(target.getAuthority()))
+                && target.getEncodedPath() != null && target.getEncodedPath().matches("/[1-9][0-9]{0,9}")) {
+            saveAttachment.accept(target);
+            return true;
+        }
         return !server.contains(target) || !"/".equals(target.getEncodedPath());
     }
 
@@ -59,6 +76,7 @@ final class ChatContent extends WebViewClient {
         if (!request.isForMainFrame() && path.startsWith("/api/")) return null;
         if (!request.getMethod().equals("GET")) return missing();
 
+        if (!request.isForMainFrame() && path.startsWith("/_device/")) return gallery.serve(path);
         boolean index = "/".equals(path);
         if (!index && (request.isForMainFrame() || !path.matches("/assets/[A-Za-z0-9_.-]+"))) return missing();
         try {
@@ -67,7 +85,7 @@ final class ChatContent extends WebViewClient {
             headers.put("Cache-Control", "no-store");
             headers.put("X-Content-Type-Options", "nosniff");
             String socketOrigin = server.origin.replaceFirst("^http", "ws");
-            headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            headers.put("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; "
                     + "connect-src 'self' " + socketOrigin + "; frame-src 'none'; object-src 'none'; base-uri 'none'");
             return new WebResourceResponse(index ? "text/html" : mime(path), index ? "UTF-8" : null,
                     200, "OK", headers, stream);

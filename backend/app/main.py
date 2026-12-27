@@ -1,4 +1,6 @@
+import asyncio
 import os
+from pathlib import Path
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,13 +24,15 @@ async def lifespan(app):
 def create_app():
     app = FastAPI(
         title="iMSITChat",
-        version="1.0",
+        version="1.3.0",
         openapi_url="/api/openapi.json",
         docs_url=None,
         redoc_url=None,
         lifespan=lifespan,
     )
     app.state.hub = Hub()
+    app.state.media_dir = Path(os.getenv("MEDIA_DIR", Path.home() / ".imsitchat" / "media"))
+    app.state.upload_slots = asyncio.Semaphore(2)
     app.state.origins = allowed_origins()
     app.state.lan_port = lan_port()
     app.state.lan_host = lan_host()

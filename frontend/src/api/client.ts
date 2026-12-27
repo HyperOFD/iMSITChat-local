@@ -5,7 +5,26 @@ export interface Peer {
 export interface User extends Peer {
   role: "user" | "admin";
 }
+export interface Photo {
+  id: number;
+  type: "photo";
+  caption: string;
+  width: number;
+  height: number;
+  mime_type: string;
+  size: number;
+}
+export type UploadKind = "photo" | "file";
+export interface SharedFile {
+  id: number;
+  type: "file";
+  original_name: string;
+  caption: string;
+  size: number;
+}
 export interface Message {
+  files?: SharedFile[];
+  attachments?: Photo[];
   id: number;
   dialog_id: number;
   sender_id: number;
@@ -77,3 +96,110 @@ export const dateLabel = (value: string) =>
     month: "long",
     year: "numeric",
   });
+
+export function attachmentUrl(id: number) {
+  return "/api/attachments/" + id;
+}
+
+export function previewText(message: Message) {
+  const photo = message.attachments?.[0];
+  return photo?.caption ? "📷 " + photo.caption : message.body;
+}
+
+const upgradeHint =
+  "На сервере нет поддержки этого вложения. Обновите сервер и сайт iMSITChat.";
+
+async function checkUploadSupport(kind: UploadKind, signal: AbortSignal) {
+  const request = async (path: string) => {
+    const response = await fetch("/api/" + path, { cache: "no-store", signal });
+    if (!response.ok)
+      throw new ApiError(
+        response.status,
+        "Не удалось проверить версию сервера.",
+      );
+    return response.json();
+  };
+  try {
+    const { uploads } = await request("health");
+    if (Array.isArray(uploads)) {
+      if (uploads.includes(kind)) return;
+    } else if (kind === "photo") {
+      // The first photo-enabled server predates capability flags.
+      const schema = await request("openapi.json");
+      if (schema.paths?.["/api/dialogs/{did}/photos"]?.post) return;
+    }
+    throw new ApiError(409, upgradeHint);
+  } catch (e) {
+    if (signal.aborted) throw new ApiError(0, "Загрузка отменена.");
+    if (e instanceof ApiError) throw e;
+    throw new ApiError(0, "Нет связи с сервером. Повторите попытку.");
+  }
+}
+
+export async function uploadAttachment(
+  dialogId: number,
+  kind: UploadKind,
+  file: File,
+  caption: string,
+  clientId: string,
+  signal: AbortSignal,
+  progress: (percent: number) => void,
+): Promise<Message> {
+  await checkUploadSupport(kind, signal);
+  if (signal.aborted) throw new ApiError(0, "Загрузка отменена.");
+  const form = new FormData();
+  form.set("file", file);
+  form.set("caption", caption);
+  form.set("client_id", clientId);
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(
+      "POST",
+      "/api/dialogs/" + dialogId + (kind === "photo" ? "/photos" : "/files"),
+    );
+    xhr.responseType = "json";
+    xhr.timeout = 120000;
+    xhr.setRequestHeader("X-Imsit-Request", "1");
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable)
+        progress(Math.floor((event.loaded / event.total) * 100));
+    };
+    xhr.onload = () => {
+      if ((xhr.status === 201 || xhr.status === 200) && xhr.response?.id) {
+        resolve(xhr.response);
+        return;
+      }
+      if (xhr.status === 401) window.dispatchEvent(new Event("session-ended"));
+      reject(
+        new ApiError(
+          xhr.status,
+          xhr.status === 413 &&
+          file.size <= 15 * 1024 * 1024 &&
+          (!xhr.response ||
+            xhr.response?.error?.message === "Запрос слишком большой.")
+            ? "Сервер отклонил размер вложения. Обновите конфигурацию Nginx и сайт."
+            : (xhr.status === 404 || xhr.status === 405) &&
+                xhr.response?.error?.code === "http_error"
+              ? upgradeHint
+              : (xhr.response?.error?.message ??
+                "Не удалось отправить вложение."),
+        ),
+      );
+    };
+    const cancel = () => xhr.abort();
+    signal.addEventListener("abort", cancel, { once: true });
+    xhr.onloadend = () => signal.removeEventListener("abort", cancel);
+    xhr.onabort = () =>
+      reject(
+        new ApiError(0, "Загрузка прервана. Проверьте историю перед повтором."),
+      );
+    xhr.onerror = xhr.ontimeout = () =>
+      reject(
+        new ApiError(
+          0,
+          "Нет связи с сервером. Можно повторить отправку вложения.",
+        ),
+      );
+    xhr.send(form);
+  });
+}

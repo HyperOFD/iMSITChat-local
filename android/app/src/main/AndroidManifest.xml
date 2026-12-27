@@ -1,7 +1,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
     <application android:label="iMSITChat" android:icon="@drawable/chat_icon"
         android:enableOnBackInvokedCallback="true" android:theme="@style/ChatTheme" android:allowBackup="false" android:usesCleartextTraffic="true">
+        <provider android:name=".CaptureProvider" android:authorities="ru.imsit.chat.capture"
+            android:exported="false" android:grantUriPermissions="true"/>
         <activity android:name=".ChatActivity" android:exported="true"
             android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout"
             android:windowSoftInputMode="adjustResize">

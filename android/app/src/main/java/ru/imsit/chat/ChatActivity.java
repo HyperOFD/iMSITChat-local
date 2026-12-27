@@ -2,6 +2,7 @@ package ru.imsit.chat;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -30,6 +31,7 @@ import java.util.concurrent.Future;
 public final class ChatActivity extends Activity {
     private FrameLayout root;
     private WebView chat;
+    private PhotoActions photos;
     private ServerAddress server;
     private boolean foreground;
     private boolean automatic;
@@ -84,10 +86,26 @@ public final class ChatActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(chat, false);
         WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0);
-        chat.setWebViewClient(new ChatContent(getAssets(), server, this::showServerDialog, this::updateVisibility));
+        photos = new PhotoActions(this, server, worker);
+        chat.setWebChromeClient(photos);
+        chat.setWebViewClient(new ChatContent(getAssets(), server, this::showServerDialog,
+                this::updateVisibility, photos::save, new DeviceGallery(this)));
         root.addView(chat);
         boolean knownRoute = route != null && route.matches("/(login|register|new|admin|dialogs(/[0-9]+)?)");
         chat.loadUrl(server.origin + "/" + (knownRoute ? "#" + route : ""));
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (photos != null) photos.result(requestCode, resultCode, data);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code == DeviceGallery.REQUEST && chat != null)
+            chat.evaluateJavascript("window.dispatchEvent(new Event('imsit-gallery'))", null);
     }
 
     private void cancelSearch() {
@@ -276,7 +294,15 @@ public final class ChatActivity extends Activity {
 
     private void navigateBack() {
         String route = route();
-        if (route != null && (route.startsWith("/dialogs/") || route.equals("/new") || route.equals("/admin"))) {
+        if (route != null && route.startsWith("/dialogs/")) {
+            WebView current = chat;
+            current.evaluateJavascript(
+                    "!window.dispatchEvent(new Event('imsit-back',{cancelable:true}))",
+                    handled -> {
+                        if (current == chat && route.equals(route()) && !"true".equals(handled))
+                            current.loadUrl(server.origin + "/#/dialogs");
+                    });
+        } else if ("/new".equals(route) || "/admin".equals(route)) {
             chat.loadUrl(server.origin + "/#/dialogs");
         } else if ("/register".equals(route)) {
             chat.loadUrl(server.origin + "/#/login");
@@ -332,6 +358,8 @@ public final class ChatActivity extends Activity {
 
     private void disposeChat() {
         if (chat == null) return;
+        photos.close();
+        photos = null;
         root.removeView(chat);
         chat.destroy();
         chat = null;

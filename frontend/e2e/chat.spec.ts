@@ -350,3 +350,157 @@ test("DOM объявляет входящее сообщение один раз
     page.getByRole("button", { name: "Новые сообщения" }),
   ).toBeVisible();
 });
+
+test("Фото с подписью, повтор после потери ответа и просмотр на телефоне", async ({
+  browser,
+}) => {
+  const sender = await browser.newContext();
+  const receiver = await browser.newContext({
+    viewport: { width: 360, height: 740 },
+    colorScheme: "dark",
+  });
+  const a = await sender.newPage();
+  const b = await receiver.newPage();
+  const nameA = "photo_a_" + Date.now().toString(36);
+  const nameB = "photo_b_" + Date.now().toString(36);
+  try {
+    await signup(a, nameA);
+    await signup(b, nameB);
+    await a.getByRole("button", { name: "Новый диалог" }).click();
+    await a.getByLabel("Поиск собеседника").fill(nameB);
+    await a.getByRole("button", { name: nameB, exact: true }).click();
+    const clip = a.getByRole("button", { name: "Прикрепить", exact: true });
+    const menu = a.getByRole("dialog", { name: "Вложения" });
+    await clip.click();
+    await expect(menu.getByText("Фото или видео")).toBeVisible();
+    await expect(menu.getByText("Музыка")).toBeVisible();
+    const rect = await menu.boundingBox();
+    expect(rect!.y + rect!.height).toBeLessThan((await clip.boundingBox())!.y);
+    await a.keyboard.press("ArrowDown");
+    await expect(menu.getByRole("button", { name: "Документ" })).toBeFocused();
+    await a.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(clip).toBeFocused();
+    await clip.click();
+    const file = a.getByLabel("Выбор фотографии");
+    await file.setInputFiles({
+      name: "bad.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("invalid"),
+    });
+    await expect(a.getByRole("alert")).toContainText("JPEG");
+    // Make a PNG larger than the default 64 KiB JSON limit.
+    const png = await a.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 800;
+      canvas.height = 600;
+      const ctx = canvas.getContext("2d")!;
+      const frame = ctx.createImageData(800, 600);
+      for (let i = 0; i < frame.data.length; i += 4) {
+        frame.data[i] = Math.random() * 255;
+        frame.data[i + 3] = 255;
+      }
+      ctx.putImageData(frame, 0, 0);
+      return canvas.toDataURL().split(",")[1];
+    });
+    const data = {
+      name: "test.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(png, "base64"),
+    };
+    expect(data.buffer.length).toBeGreaterThan(65536);
+    await clip.click();
+    await file.setInputFiles(data);
+    await expect(a.getByAltText("Предпросмотр фотографии")).toBeVisible();
+    await a.getByLabel("Убрать фотографию").click();
+    await expect(a.getByAltText("Предпросмотр фотографии")).toHaveCount(0);
+    await clip.click();
+    await file.setInputFiles(data);
+    await expect(a.getByAltText("Предпросмотр фотографии")).toBeVisible();
+    await a.getByLabel("Текст сообщения").fill("Подпись к фото");
+    await a.route(
+      "**/api/health",
+      (r) => r.fulfill({ json: { status: "ok" } }),
+      { times: 1 },
+    );
+    await a.route(
+      "**/api/openapi.json",
+      (r) => r.fulfill({ json: { paths: {} } }),
+      { times: 1 },
+    );
+    await a.getByRole("button", { name: "Отправить сообщение" }).click();
+    await expect(a.getByRole("alert")).toContainText("Обновите сервер");
+    await expect(a.getByAltText("Предпросмотр фотографии")).toBeVisible();
+    await a.route(
+      "**/api/dialogs/*/photos",
+      async (route) => {
+        const saved = await route.fetch();
+        expect(saved.status()).toBe(201);
+        await route.abort();
+      },
+      { times: 1 },
+    );
+    const send = a.getByRole("button", { name: "Отправить сообщение" });
+    await send.click();
+    await expect(a.getByRole("alert")).toContainText("Нет связи");
+    await expect(a.getByLabel("Текст сообщения")).toHaveValue("Подпись к фото");
+    const retried = a.waitForResponse((r) => r.url().endsWith("/photos"));
+    await send.click();
+    expect((await retried).status()).toBe(200);
+    await expect(a.getByAltText("Предпросмотр фотографии")).toHaveCount(0);
+    await expect(a.locator(".photo-tile")).toHaveCount(1);
+    await b.getByRole("link", { name: new RegExp(nameA) }).click();
+    await b.reload();
+    await expect(b.locator(".bubble p")).toHaveText("Подпись к фото");
+    await expect(b.locator(".photo-tile img")).toHaveJSProperty(
+      "naturalWidth",
+      480,
+    );
+    await b.getByRole("button", { name: "Открыть фотографию" }).click();
+    const viewer = b.getByRole("dialog", { name: "Просмотр фотографии" });
+    await expect(viewer.locator("img")).toHaveJSProperty("naturalWidth", 800);
+    await viewer.getByLabel("Увеличить").click();
+    await expect(viewer.getByLabel("Уменьшить")).toBeVisible();
+    const downloading = b.waitForEvent("download");
+    await viewer.getByLabel("Скачать фотографию").click();
+    const download = await downloading;
+    expect(download.suggestedFilename()).toMatch(/^photo-\d+\.webp$/);
+    expect(await download.failure()).toBeNull();
+    await b.keyboard.press("Escape");
+    await expect(viewer).toHaveCount(0);
+    expect(
+      await b.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBeTruthy();
+    await b.emulateMedia({ reducedMotion: "reduce" });
+    await b.getByRole("button", { name: "Прикрепить", exact: true }).click();
+    await b.getByLabel("Выбор фотографии").setInputFiles(data);
+    await expect(b.getByAltText("Предпросмотр фотографии")).toBeVisible();
+    await b.getByRole("button", { name: "Отправить сообщение" }).click();
+    await expect(a.locator(".photo-tile")).toHaveCount(2);
+    await expect(a.locator(".dialog-row p")).toContainText("Фотография");
+    await clip.click();
+    const chooser = a.waitForEvent("filechooser");
+    await menu.getByRole("button", { name: "Документ" }).click();
+    await (
+      await chooser
+    ).setFiles({
+      name: "работа.pdf",
+      mimeType: "application/pdf",
+      buffer: Buffer.from("pdf"),
+    });
+    await expect(a.getByLabel("Убрать файл")).toBeVisible();
+    await send.click();
+    const link = b.getByRole("link", { name: "Скачать файл работа.pdf" });
+    await expect(link).toBeVisible();
+    const fileDownload = b.waitForEvent("download");
+    await link.click();
+    const downloaded = await fileDownload;
+    expect(downloaded.suggestedFilename()).toBe("работа.pdf");
+    expect(await downloaded.failure()).toBeNull();
+  } finally {
+    await sender.close();
+    await receiver.close();
+  }
+});

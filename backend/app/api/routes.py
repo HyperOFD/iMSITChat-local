@@ -26,7 +26,8 @@ from app.core.config import (
 from app.core.db import DB, Sessions
 from app.core.errors import Problem
 from app.core.http import lan_origin, origin_allowed
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse
+from app.api.attachments import UPLOAD_SCHEMA, read_upload
 from app.core.security import token_digest
 from app.realtime.hub import Client
 from app.schemas.chat import (
@@ -40,11 +41,11 @@ from app.schemas.chat import (
     SavedMessage,
     TypingSignal,
 )
-from app.services import accounts, dialogs, health as health_service
+from app.services import accounts, dialogs, attachments, health as health_service
 
 logger = logging.getLogger("uvicorn.error")
 router = APIRouter(prefix="/api")
-DialogID = Annotated[int, Path(gt=0, le=2147483647)]
+ResourceID = Annotated[int, Path(gt=0, le=2147483647)]
 
 
 def digest(request):
@@ -61,7 +62,7 @@ Me = Annotated[Account, Depends(current)]
 @router.get("/health")
 async def health(db: DB):
     await health_service.check(db)
-    return {"status": "ok"}
+    return {"status": "ok", "uploads": ["photo", "file"]}
 
 
 @router.get("/discovery", response_class=PlainTextResponse)
@@ -139,7 +140,7 @@ async def start(data: NewDialog, request: Request, db: DB, me: Me):
 
 @router.get("/dialogs/{did}/messages", response_model=History)
 async def history(
-    did: DialogID,
+    did: ResourceID,
     db: DB,
     me: Me,
     before: Annotated[int | None, Query(gt=0, le=2147483647)] = None,
@@ -149,8 +150,84 @@ async def history(
 
 
 @router.post("/dialogs/{did}/messages", response_model=SavedMessage, status_code=201)
-async def send(did: DialogID, data: NewMessage, request: Request, db: DB, me: Me):
+async def send(did: ResourceID, data: NewMessage, request: Request, db: DB, me: Me):
     dialog, message = await dialogs.send(db, me.id, did, data)
+    return await publish(request, dialog, message)
+
+
+upload_options = {
+    "response_model": SavedMessage,
+    "status_code": 201,
+    "responses": {200: {"model": SavedMessage, "description": "Повтор сохранённой операции"}},
+    "openapi_extra": UPLOAD_SCHEMA,
+}
+
+
+@router.post("/dialogs/{did}/photos", **upload_options)
+async def upload_photo(did: ResourceID, request: Request, response: Response, db: DB, me: Me):
+    return await upload(did, request, response, db, me, as_file=False)
+
+
+@router.post("/dialogs/{did}/files", **upload_options)
+async def upload_file(did: ResourceID, request: Request, response: Response, db: DB, me: Me):
+    return await upload(did, request, response, db, me, as_file=True)
+
+
+async def upload(did, request, response, db, me, *, as_file):
+    state = request.app.state
+    if not state.limits.allow(("upload", me.id), 20):
+        raise Problem(429, "rate_limit", "Слишком много вложений. Подождите минуту.")
+    await dialogs.accessible(db, did, me.id)
+    await db.rollback()  # Release the DB connection before decoding.
+    if state.upload_slots.locked():
+        raise Problem(503, "media_busy", "Сервер обрабатывает вложения. Попробуйте чуть позже.")
+    async with state.upload_slots:
+        draft, filename, data = await read_upload(request, as_file=as_file)
+        dialog, message, created = await attachments.save(
+            db, digest(request), did, draft, filename, data, state.media_dir
+        )
+    if not created:
+        response.status_code = 200
+        return message
+    return await publish(request, dialog, message)
+
+
+@router.get(
+    "/attachments/{aid}",
+    response_class=FileResponse,
+    responses={
+        200: {
+            "content": {
+                mime: {"schema": {"type": "string", "format": "binary"}}
+                for mime in ("image/webp", "application/octet-stream")
+            }
+        }
+    },
+)
+async def attachment(
+    aid: ResourceID,
+    request: Request,
+    db: DB,
+    me: Me,
+    thumbnail: bool = False,
+    download: bool = False,
+):
+    path, item = await attachments.locate(db, me.id, aid, request.app.state.media_dir, thumbnail)
+    filename = f"photo-{aid}.webp" if download else None
+    if item.type == "file":
+        filename = item.original_name
+    return FileResponse(
+        path,
+        media_type=item.mime_type,
+        filename=filename,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cross-Origin-Resource-Policy": "same-origin",
+        },
+    )
+
+
+async def publish(request, dialog, message):
     try:
         await request.app.state.hub.publish(dialog, message)
     except Exception as exc:
