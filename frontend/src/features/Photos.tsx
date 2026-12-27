@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, useLayoutEffect } from "react";
+import { Mobile } from "../offline/archive";
+import {
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useLayoutEffect,
+} from "react";
 import { Download, X, ZoomIn, ZoomOut, ImageOff, FileText } from "lucide-react";
 import { useModal, reduceMotion } from "./useModal";
 import {
@@ -36,19 +43,25 @@ function formatSize(bytes: number) {
 }
 
 export function FileCard({ file }: { file: SharedFile }) {
+  const { offline } = useContext(Mobile);
   const name = file.original_name;
   return (
     <div className="file-message">
       <a
         className="file-card"
-        aria-label={"Скачать файл " + name}
+        aria-label={
+          (offline ? "Файл доступен при подключении " : "Скачать файл ") + name
+        }
+        aria-disabled={offline}
         href={
-          androidClient
-            ? "imsitchat://file/" +
-              file.id +
-              "?name=" +
-              encodeURIComponent(name)
-            : attachmentUrl(file.id) + "?download=true"
+          offline
+            ? undefined
+            : androidClient
+              ? "imsitchat://file/" +
+                file.id +
+                "?name=" +
+                encodeURIComponent(name)
+              : attachmentUrl(file.id) + "?download=true"
         }
         download={androidClient ? undefined : name}
       >
@@ -59,7 +72,7 @@ export function FileCard({ file }: { file: SharedFile }) {
           <strong dir="auto">{name}</strong>
           <small>{formatSize(file.size)}</small>
         </span>
-        <Download size={18} />
+        {!offline && <Download size={18} />}
       </a>
       {file.caption && <p>{file.caption}</p>}
     </div>
@@ -124,8 +137,40 @@ export function AttachmentPreview({
   );
 }
 
+// A single full-size blob serves both the tile and the viewer offline.
+// Keep object URLs alive only while the matching image is mounted.
+function usePhoto(id: number, thumbnail: boolean) {
+  const { archive, offline } = useContext(Mobile);
+  const [cached, setCached] = useState<string | null>();
+  useEffect(() => {
+    if (!archive) return;
+    let live = true;
+    let url: string | undefined;
+    const load = async () => {
+      const blob = await (
+        offline || thumbnail ? archive.store.photo(id) : archive.fullPhoto(id)
+      ).catch(() => undefined);
+      if (!live || url) return;
+      if (blob) url = URL.createObjectURL(blob);
+      setCached(url ?? null);
+    };
+    setCached(undefined);
+    archive.images.addEventListener(String(id), load);
+    void load();
+    return () => {
+      live = false;
+      archive.images.removeEventListener(String(id), load);
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [archive, id, offline, thumbnail]);
+  if (archive && cached !== null) return cached;
+  if (offline) return null;
+  return attachmentUrl(id) + (thumbnail ? "?thumbnail=true" : "");
+}
+
 export function PhotoTile({ photo, open }: { photo: Photo; open: () => void }) {
-  const [failed, setFailed] = useState(false);
+  const src = usePhoto(photo.id, true);
+  const [broken, setBroken] = useState("");
   return (
     <button
       type="button"
@@ -138,17 +183,12 @@ export function PhotoTile({ photo, open }: { photo: Photo; open: () => void }) {
       }}
       onClick={open}
     >
-      {failed ? (
+      {src === undefined ? null : !src || broken === src ? (
         <span>
-          <ImageOff size={20} /> Открыть фото
+          <ImageOff size={20} /> {src ? "Открыть фото" : "Фото не сохранено"}
         </span>
       ) : (
-        <img
-          src={attachmentUrl(photo.id) + "?thumbnail=true"}
-          alt=""
-          loading="lazy"
-          onError={() => setFailed(true)}
-        />
+        <img src={src} alt="" loading="lazy" onError={() => setBroken(src)} />
       )}
     </button>
   );
@@ -161,11 +201,13 @@ export function PhotoViewer({
   photo: Photo;
   onClose: () => void;
 }) {
+  const { offline } = useContext(Mobile);
+  const src = usePhoto(photo.id, false);
   const { ref, close } = useModal();
   const image = useRef<HTMLImageElement>(null);
   const from = useRef<DOMRect | null>(null);
   const [zoom, setZoom] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [broken, setBroken] = useState("");
   const [loaded, setLoaded] = useState(false);
   function toggleZoom() {
     if (!loaded) return;
@@ -215,19 +257,21 @@ export function PhotoViewer({
         <IconButton label={label} disabled={!loaded} onClick={toggleZoom}>
           {zoom ? <ZoomOut /> : <ZoomIn />}
         </IconButton>
-        <a
-          className="icon-btn"
-          title="Скачать фотографию"
-          aria-label="Скачать фотографию"
-          download={androidClient ? undefined : "photo-" + photo.id + ".webp"}
-          href={
-            androidClient
-              ? "imsitchat://photo/" + photo.id
-              : attachmentUrl(photo.id) + "?download=true"
-          }
-        >
-          <Download />
-        </a>
+        {!offline && (
+          <a
+            className="icon-btn"
+            title="Скачать фотографию"
+            aria-label="Скачать фотографию"
+            download={androidClient ? undefined : "photo-" + photo.id + ".webp"}
+            href={
+              androidClient
+                ? "imsitchat://photo/" + photo.id
+                : attachmentUrl(photo.id) + "?download=true"
+            }
+          >
+            <Download />
+          </a>
+        )}
         <IconButton label="Закрыть фотографию" autoFocus onClick={close}>
           <X />
         </IconButton>
@@ -238,7 +282,13 @@ export function PhotoViewer({
           if (event.target === event.currentTarget) close();
         }}
       >
-        {failed ? (
+        {src === undefined ? (
+          <span role="status">Загрузка…</span>
+        ) : src === null ? (
+          <p role="status">
+            Фото ещё не сохранено. Дождитесь подключения к серверу.
+          </p>
+        ) : broken === src ? (
           <p role="alert">Не удалось загрузить фото. Откройте его ещё раз.</p>
         ) : (
           <>
@@ -246,10 +296,10 @@ export function PhotoViewer({
             <img
               ref={image}
               className={loaded ? "loaded" : ""}
-              src={attachmentUrl(photo.id)}
+              src={src}
               alt="Фотография из переписки"
               onLoad={() => setLoaded(true)}
-              onError={() => setFailed(true)}
+              onError={() => setBroken(src)}
               onClick={toggleZoom}
             />
           </>

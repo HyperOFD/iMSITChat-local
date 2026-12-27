@@ -29,6 +29,7 @@ final class PhotoActions extends WebChromeClient {
     private static final int GRANTS = Intent.FLAG_GRANT_READ_URI_PERMISSION
             | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
     private final Activity activity;
+    private final ServerSession session;
     private final ServerAddress server;
     private final ExecutorService worker;
     private ValueCallback<Uri[]> chooser;
@@ -38,9 +39,10 @@ final class PhotoActions extends WebChromeClient {
     private Future<?> download;
     private boolean closed;
 
-    PhotoActions(Activity activity, ServerAddress server, ExecutorService worker) {
+    PhotoActions(Activity activity, ServerSession session, ExecutorService worker) {
         this.activity = activity;
-        this.server = server;
+        this.session = session;
+        this.server = session.server;
         this.worker = worker;
     }
 
@@ -81,6 +83,10 @@ final class PhotoActions extends WebChromeClient {
     void save(Uri target) {
         String id = target.getLastPathSegment();
         if (closed || saveId != null || id == null || !id.matches("[1-9][0-9]{0,9}")) return;
+        if (!session.ready()) {
+            notifyUser("Для скачивания нужна связь с сервером.");
+            return;
+        }
         if (download != null && !download.isDone()) {
             notifyUser("Дождитесь сохранения предыдущего вложения.");
             return;
@@ -146,6 +152,13 @@ final class PhotoActions extends WebChromeClient {
 
     private void copyAttachment(String url, String cookie, Uri destination,
                                 String expectedType) throws IOException {
+        // Системный выбор файла приостанавливает Activity. Перед отправкой cookie
+        // подтверждаем адрес заново, независимо от порядка result и onResume.
+        if (session.key != null) {
+            LanDiscovery.Match match = LanDiscovery.verify(server);
+            if (match == null || !session.matches(match.server, match.key)) throw new IOException();
+        }
+        if (Thread.currentThread().isInterrupted()) throw new IOException();
         HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
         try {
             connection.setInstanceFollowRedirects(false);

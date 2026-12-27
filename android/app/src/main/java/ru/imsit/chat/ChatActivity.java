@@ -3,6 +3,7 @@ package ru.imsit.chat;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -16,6 +17,7 @@ import android.view.WindowInsets;
 import android.window.OnBackInvokedDispatcher;
 import android.webkit.CookieManager;
 import android.webkit.WebSettings;
+import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -32,11 +34,10 @@ public final class ChatActivity extends Activity {
     private FrameLayout root;
     private WebView chat;
     private PhotoActions photos;
-    private ServerAddress server;
+    private ServerSession session;
     private boolean foreground;
     private boolean automatic;
     private boolean waitingForServer;
-    private String trustedKey;
     private String savedRoute;
     private AlertDialog popup;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -66,13 +67,20 @@ public final class ChatActivity extends Activity {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::navigateBack);
         }
-        server = new ServerAddress(getPreferences(MODE_PRIVATE).getString("server", ServerAddress.DEFAULT));
+        SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+        ServerAddress server = new ServerAddress(prefs.getString("server", ServerAddress.DEFAULT));
         savedRoute = saved != null && server.origin.equals(saved.getString("origin")) ? saved.getString("route") : null;
-        trustedKey = getPreferences(MODE_PRIVATE).getString("discoveryKey", null);
-        automatic = getPreferences(MODE_PRIVATE).getBoolean("automatic",
-                !getPreferences(MODE_PRIVATE).contains("server") || server.isLanName()
+        automatic = prefs.getBoolean("automatic",
+                !prefs.contains("server") || server.isLanName()
                         || (server.isLanIp() && !server.origin.startsWith("http://10.0.2.2:")));
-        if (!automatic) openChat(savedRoute);
+        session = new ServerSession(server, prefs.getString("discoveryKey", null),
+                prefs.getString("cacheId", null));
+        if (!prefs.contains("cacheId")) {
+            prefs.edit().putString("cacheId", session.cacheId.toString()).apply();
+        }
+        // Повторный запуск не зависит от поиска. До подтверждения ключа
+        // клиент может открыть только встроенный интерфейс и локальные данные.
+        if (!automatic || session.key != null) openChat(savedRoute);
     }
 
     private void openChat(String route) {
@@ -86,13 +94,13 @@ public final class ChatActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(chat, false);
         WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0);
-        photos = new PhotoActions(this, server, worker);
+        photos = new PhotoActions(this, session, worker);
         chat.setWebChromeClient(photos);
-        chat.setWebViewClient(new ChatContent(getAssets(), server, this::showServerDialog,
-                this::updateVisibility, photos::save, new DeviceGallery(this)));
+        chat.setWebViewClient(new ChatContent(getAssets(), session, this::showServerDialog,
+                this::pageReady, photos::save, new DeviceGallery(this)));
         root.addView(chat);
         boolean knownRoute = route != null && route.matches("/(login|register|new|admin|dialogs(/[0-9]+)?)");
-        chat.loadUrl(server.origin + "/" + (knownRoute ? "#" + route : ""));
+        chat.loadUrl(session.server.origin + "/" + (knownRoute ? "#" + route : ""));
     }
 
     @Override
@@ -126,8 +134,8 @@ public final class ChatActivity extends Activity {
         cancelSearch();
         if (!retry) closePopup();
         int request = generation;
-        ServerAddress previous = server;
-        String key = trustedKey;
+        ServerAddress previous = session.server;
+        String key = session.key;
         String recent = getPreferences(MODE_PRIVATE).getString("recentServers", "");
         if (!retry && (chat == null || choose)) {
             popup = new AlertDialog.Builder(this).setTitle("Ищем iMSITChat")
@@ -136,11 +144,15 @@ public final class ChatActivity extends Activity {
                     .setCancelable(false).show();
         }
         pending = worker.submit(() -> {
-            List<LanDiscovery.Match> found = LanDiscovery.find(previous, key, choose, recent);
+            List<LanDiscovery.Match> found = LanDiscovery.find(previous, key, choose, recent,
+                    () -> ui.post(() -> {
+                        if (request == generation && session.setVerified(false)) updateServer();
+                    }));
             ui.post(() -> {
                 if (request != generation || isFinishing() || isDestroyed()) return;
                 pending = null;
-                if (retry && found.isEmpty()) {
+                if (!choose && found.isEmpty() && (retry || chat != null)) {
+                    if (session.setVerified(false)) updateServer();
                     scheduleCheck();
                     return;
                 }
@@ -149,8 +161,8 @@ public final class ChatActivity extends Activity {
                     showSearchFailure(choose);
                 } else if (!choose && key != null) {
                     LanDiscovery.Match match = found.get(0);
-                    if (chat != null && server.origin.equals(match.server.origin)) {
-                        updateVisibility();
+                    if (chat != null && session.matches(match.server, match.key)) {
+                        if (session.setVerified(true)) updateServer();
                         scheduleCheck();
                     } else {
                         connect(match.server, match.key);
@@ -164,11 +176,12 @@ public final class ChatActivity extends Activity {
 
     private void scheduleCheck() {
         ui.removeCallbacks(recheck);
-        if (automatic && foreground) ui.postDelayed(recheck, waitingForServer ? 7000 : 20000);
+        if (automatic && foreground)
+            ui.postDelayed(recheck, waitingForServer || !session.ready() ? 7000 : 20000);
     }
 
     private void showSearchFailure(boolean choose) {
-        String title = trustedKey != null && !choose
+        String title = session.key != null && !choose
                 ? "Сохранённый сервер недоступен" : "Сервер не найден";
         AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle(title)
                 .setMessage("Проверьте, что компьютер подключён к той же сети или точке доступа "
@@ -176,7 +189,7 @@ public final class ChatActivity extends Activity {
                 .setPositiveButton("Повторить", (d, i) -> search(choose))
                 .setNegativeButton("Ввести адрес", (d, i) -> showServerDialog())
                 .setOnCancelListener(d -> cancelDialog());
-        if (!choose && trustedKey != null) {
+        if (!choose && session.key != null) {
             dialog.setNeutralButton("Выбрать другой", (d, i) -> search(true));
         }
         popup = dialog.show();
@@ -188,7 +201,7 @@ public final class ChatActivity extends Activity {
         String[] names = new String[found.size()];
         for (int i = 0; i < names.length; i++) {
             LanDiscovery.Match match = found.get(i);
-            names[i] = (match.key.equals(trustedKey) ? "Сохранённый сервер" : "iMSITChat")
+            names[i] = (match.key.equals(session.key) ? "Сохранённый сервер" : "iMSITChat")
                     + "\n" + match.server.origin;
         }
         popup = new AlertDialog.Builder(this).setTitle("Выберите свой сервер")
@@ -217,7 +230,7 @@ public final class ChatActivity extends Activity {
         EditText address = new EditText(this);
         address.setSingleLine();
         address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        address.setText(server.origin);
+        address.setText(session.server.origin);
         address.setSelectAllOnFocus(true);
         address.setContentDescription("Адрес сервера");
         fields.addView(address);
@@ -245,32 +258,40 @@ public final class ChatActivity extends Activity {
     private void connect(ServerAddress selected, String key) {
         cancelSearch();
         closePopup();
-        boolean changed = !server.origin.equals(selected.origin)
-                || (trustedKey != null && key != null && !trustedKey.equals(key));
+        boolean changed = !session.matches(selected, key);
         LinkedHashSet<String> recent = new LinkedHashSet<>();
         if (key != null) {
             recent.add(selected.origin);
-            if (key.equals(trustedKey)) {
+            if (key.equals(session.key)) {
                 for (String saved : getPreferences(MODE_PRIVATE).getString("recentServers", "").split(",")) {
                     if (!saved.isEmpty() && recent.size() < 3) recent.add(saved);
                 }
             }
         }
-        server = selected;
-        trustedKey = key;
+        if (changed) {
+            savedRoute = null;
+            session.close();
+            disposeChat();
+            session = new ServerSession(selected, key, null);
+            WebStorage.getInstance().deleteAllData();
+        }
+        session.setVerified(true);
         automatic = key != null;
-        getPreferences(MODE_PRIVATE).edit().putString("server", server.origin)
+        SharedPreferences.Editor prefs = getPreferences(MODE_PRIVATE).edit()
+                .putString("server", selected.origin)
+                .putString("cacheId", session.cacheId.toString())
                 .putString("recentServers", String.join(",", recent))
-                .putString("discoveryKey", key).putBoolean("automatic", automatic).apply();
+                .putString("discoveryKey", key).putBoolean("automatic", automatic);
         scheduleCheck();
         if (!changed) {
+            prefs.apply();
             if (chat == null) openChat(savedRoute);
             else chat.reload();
             return;
         }
-        savedRoute = null;
-        disposeChat();
         CookieManager.getInstance().removeAllCookies(removed -> {
+            CookieManager.getInstance().flush();
+            prefs.apply();
             if (!isFinishing() && !isDestroyed() && chat == null) openChat(null);
         });
     }
@@ -283,7 +304,7 @@ public final class ChatActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
-        state.putString("origin", server.origin);
+        state.putString("origin", session.server.origin);
         state.putString("route", route());
     }
 
@@ -300,14 +321,26 @@ public final class ChatActivity extends Activity {
                     "!window.dispatchEvent(new Event('imsit-back',{cancelable:true}))",
                     handled -> {
                         if (current == chat && route.equals(route()) && !"true".equals(handled))
-                            current.loadUrl(server.origin + "/#/dialogs");
+                            current.loadUrl(session.server.origin + "/#/dialogs");
                     });
         } else if ("/new".equals(route) || "/admin".equals(route)) {
-            chat.loadUrl(server.origin + "/#/dialogs");
+            chat.loadUrl(session.server.origin + "/#/dialogs");
         } else if ("/register".equals(route)) {
-            chat.loadUrl(server.origin + "/#/login");
+            chat.loadUrl(session.server.origin + "/#/login");
         } else {
             finish();
+        }
+    }
+
+    private void pageReady() {
+        updateServer();
+        updateVisibility();
+    }
+
+    private void updateServer() {
+        if (chat != null) {
+            chat.evaluateJavascript("window.imsitServerReady=" + session.ready()
+                    + ";window.dispatchEvent(new Event('imsit-server'))", null);
         }
     }
 
@@ -323,13 +356,14 @@ public final class ChatActivity extends Activity {
     protected void onResume() {
         super.onResume();
         foreground = true;
+        updateVisibility();
         if (automatic && (popup == null || waitingForServer)) search(false);
-        else updateVisibility();
     }
 
     @Override
     protected void onPause() {
         foreground = false;
+        if (session.setVerified(false)) updateServer();
         if (pending != null) closePopup();
         cancelSearch();
         updateVisibility();
@@ -367,6 +401,7 @@ public final class ChatActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        session.close();
         cancelSearch();
         worker.shutdownNow();
         closePopup();

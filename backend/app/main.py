@@ -24,7 +24,7 @@ async def lifespan(app):
 def create_app():
     app = FastAPI(
         title="iMSITChat",
-        version="1.3.0",
+        version="1.4.0",
         openapi_url="/api/openapi.json",
         docs_url=None,
         redoc_url=None,

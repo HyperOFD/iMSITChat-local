@@ -1,3 +1,5 @@
+import { androidClient, networkAvailable } from "../platform";
+
 export interface Peer {
   id: number;
   username: string;
@@ -49,13 +51,84 @@ export class ApiError extends Error {
     super(message);
   }
 }
+const disconnected = () =>
+  new ApiError(0, "Нет связи с сервером. Повторите попытку.");
+
+// A delayed reply from an old session must not sign out a newly logged-in user.
+let session = 0;
+export function changeSession() {
+  session++;
+}
+
+async function request<T>(
+  path: string,
+  init: RequestInit,
+  read: (response: Response) => Promise<T>,
+) {
+  const started = session;
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (init.signal?.aborted || !networkAvailable()) throw disconnected();
+  init.signal?.addEventListener("abort", cancel, { once: true });
+  const timer =
+    androidClient && !init.method
+      ? setTimeout(cancel, path.startsWith("/attachments/") ? 30000 : 8000)
+      : undefined;
+  try {
+    const response = await fetch("/api" + path, {
+      ...init,
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      if (
+        started === session &&
+        !init.signal?.aborted &&
+        response.status === 401 &&
+        path !== "/login" &&
+        path !== "/me"
+      )
+        window.dispatchEvent(new Event("session-ended"));
+      const data = await response.json().catch(() => ({}));
+      throw new ApiError(
+        response.status,
+        data.error?.message ?? "Сервер временно недоступен.",
+        data.error?.fields,
+      );
+    }
+    const value = await read(response);
+    if (started !== session) throw disconnected();
+    return value;
+  } catch (e) {
+    if (
+      androidClient &&
+      started === session &&
+      !init.signal?.aborted &&
+      path !== "/me" &&
+      (!(e instanceof ApiError) || (path === "/dialogs" && e.status >= 500))
+    )
+      window.dispatchEvent(new Event("imsit-network-error"));
+    throw e instanceof ApiError ? e : disconnected();
+  } finally {
+    clearTimeout(timer);
+    init.signal?.removeEventListener("abort", cancel);
+  }
+}
+
 export function api(path: "/logout", body: object): Promise<void>;
-export function api<T>(path: string, body?: unknown): Promise<T>;
-export async function api<T>(path: string, body?: unknown): Promise<T | void> {
-  const response = await fetch(
-    "/api" + path,
+export function api<T>(
+  path: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T>;
+export function api<T>(
+  path: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T | void> {
+  return request(
+    path,
     body === undefined
-      ? { cache: "no-store" }
+      ? { cache: "no-store", signal }
       : {
           method: "POST",
           headers: {
@@ -64,20 +137,21 @@ export async function api<T>(path: string, body?: unknown): Promise<T | void> {
           },
           body: JSON.stringify(body),
         },
-  ).catch(() => {
-    throw new ApiError(0, "Нет связи с сервером. Повторите попытку.");
-  });
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}));
-    if (response.status === 401 && path !== "/login" && path !== "/me")
-      window.dispatchEvent(new Event("session-ended"));
-    throw new ApiError(
-      response.status,
-      data.error?.message ?? "Сервер временно недоступен.",
-      data.error?.fields,
-    );
-  }
-  return response.status === 204 ? undefined : response.json();
+    async (response) => (response.status === 204 ? undefined : response.json()),
+  );
+}
+
+export function fetchPhoto(id: number, signal: AbortSignal) {
+  return request(
+    "/attachments/" + id,
+    { cache: "no-store", signal },
+    async (response) => {
+      const blob = await response.blob();
+      if (!blob.size || !blob.type.startsWith("image/"))
+        throw new ApiError(422, "Не удалось открыть фотографию.");
+      return blob;
+    },
+  );
 }
 export const explain = (reason: unknown) =>
   reason instanceof Error ? reason.message : "Не удалось выполнить запрос.";
@@ -145,7 +219,10 @@ export async function uploadAttachment(
   signal: AbortSignal,
   progress: (percent: number) => void,
 ): Promise<Message> {
+  const started = session;
+  if (!networkAvailable()) throw disconnected();
   await checkUploadSupport(kind, signal);
+  if (started !== session || !networkAvailable()) throw disconnected();
   if (signal.aborted) throw new ApiError(0, "Загрузка отменена.");
   const form = new FormData();
   form.set("file", file);
@@ -165,6 +242,7 @@ export async function uploadAttachment(
         progress(Math.floor((event.loaded / event.total) * 100));
     };
     xhr.onload = () => {
+      if (started !== session) return reject(disconnected());
       if ((xhr.status === 201 || xhr.status === 200) && xhr.response?.id) {
         resolve(xhr.response);
         return;

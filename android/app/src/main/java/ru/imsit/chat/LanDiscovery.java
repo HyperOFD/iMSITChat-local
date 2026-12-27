@@ -44,7 +44,8 @@ final class LanDiscovery {
         }
     }
 
-    static List<Match> find(ServerAddress previous, String trustedKey, boolean choose, String recent) {
+    static List<Match> find(ServerAddress previous, String trustedKey, boolean choose, String recent,
+                            Runnable previousUnavailable) {
         List<Match> matches = new ArrayList<>();
         if (!choose && previous.isLanIp()) {
             Match old = verify(previous);
@@ -52,6 +53,8 @@ final class LanDiscovery {
                 matches.add(old);
                 return matches;
             }
+            // Не оставляем доступ к прежнему адресу на время поиска другого IP.
+            if (trustedKey != null) previousUnavailable.run();
         }
         Set<String> candidates = discover();
         // Если точка доступа блокирует broadcast, проверяем только ранее

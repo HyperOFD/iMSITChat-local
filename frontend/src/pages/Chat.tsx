@@ -1,5 +1,7 @@
+import { Mobile } from "../offline/archive";
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -75,6 +77,7 @@ export function Chat({
   draft,
   updateDraft,
 }: Props) {
+  const { archive, offline } = useContext(Mobile);
   const typing = useTyping(dialog.id, sendTyping);
   const [items, setItems] = useState<Message[]>([]),
     [more, setMore] = useState(false),
@@ -139,6 +142,52 @@ export function Chat({
     setError("");
     setOlder(false);
     const path = "/dialogs/" + dialog.id + "/messages";
+    function mergePage(recent: Message[], hasMore?: boolean) {
+      for (const msg of recent) known.current.add(msg.id);
+      if (hasMore !== undefined) setMore(hasMore);
+      if (!follow.current) {
+        rememberPosition();
+        const newest = loaded.current.at(-1);
+        if (newest && recent.some((m) => m.id > newest.id)) setUnseen(true);
+      }
+      forceScroll.current = follow.current;
+      setItems((old) => mergeMessages(old, recent));
+    }
+
+    if (archive) {
+      // Keep reading from the local database while the background worker
+      // fills any missing pages. Socket events may be ahead of that worker.
+      archive.select(dialog.id);
+      let readId = 0;
+      const read = async (did: number) => {
+        if (did !== dialog.id) return;
+        const id = ++readId;
+        try {
+          const page = await archive.store.history(
+            did,
+            undefined,
+            loaded.current[0]?.id,
+          );
+          if (live && id === readId) mergePage(page.items, page.has_more);
+        } catch (e) {
+          if (live) setError(explain(e));
+        } finally {
+          if (live) setLoading(false);
+        }
+      };
+      archive.onHistory = read;
+      void read(dialog.id);
+      return () => {
+        live = false;
+        generation.current++;
+        archive.onHistory = undefined;
+        archive.select(undefined);
+      };
+    }
+    if (offline) {
+      setLoading(false);
+      return;
+    }
     async function sync() {
       const newest = previousItems.at(-1);
       const pages = [];
@@ -151,17 +200,13 @@ export function Chat({
         page = await api<History>(path + "?before=" + first.id);
       }
       if (!live) return;
-      const recent = pages.flat();
-      for (const msg of recent) known.current.add(msg.id);
       const first = page.items[0];
-      if (!previousItems.length || (first && first.id <= previousItems[0].id))
-        setMore(page.has_more);
-      if (!follow.current) {
-        rememberPosition();
-        if (newest && recent.some((m) => m.id > newest.id)) setUnseen(true);
-      }
-      forceScroll.current = follow.current;
-      setItems((old) => mergeMessages(old, recent));
+      mergePage(
+        pages.flat(),
+        !previousItems.length || (first && first.id <= previousItems[0].id)
+          ? page.has_more
+          : undefined,
+      );
     }
     void sync()
       .catch((e) => {
@@ -174,7 +219,7 @@ export function Chat({
       live = false;
       generation.current++;
     };
-  }, [dialog.id, revision, retry]);
+  }, [dialog.id, revision, retry, archive, offline]);
   useLayoutEffect(() => {
     const el = scroll.current;
     if (!el) return;
@@ -234,9 +279,11 @@ export function Chat({
     setError("");
     try {
       const first = items[0].id,
-        page = await api<History>(
-          "/dialogs/" + dialog.id + "/messages?before=" + first,
-        );
+        page = archive
+          ? await archive.store.history(dialog.id, first)
+          : await api<History>(
+              "/dialogs/" + dialog.id + "/messages?before=" + first,
+            );
       if (gen !== generation.current) return;
       for (const msg of page.items) known.current.add(msg.id);
       rememberPosition();
@@ -253,8 +300,9 @@ export function Chat({
     if (!input) return;
     input.style.height = "auto";
     input.style.height = input.scrollHeight + "px";
-  }, [body]);
+  }, [body, offline]);
   function pick(candidate: File, kind: UploadKind) {
+    // A native picker may finish while /me is still being rechecked.
     if (sending) return;
     let reason = "";
     if (!candidate.size) reason = "Выберите непустой файл.";
@@ -275,7 +323,7 @@ export function Chat({
     if (window.matchMedia("(pointer:fine)").matches) draftBox.current?.focus();
   }
   function choose(files: FileList) {
-    if (sending || !files.length) return;
+    if (offline || sending || !files.length) return;
     if (files.length !== 1) {
       updateDraft(dialog.id, {
         ...draft,
@@ -287,7 +335,8 @@ export function Chat({
   }
   useEffect(() => {
     function paste(event: ClipboardEvent) {
-      if (viewing || picking || !event.clipboardData?.files.length) return;
+      if (offline || viewing || picking || !event.clipboardData?.files.length)
+        return;
       if (event.target instanceof HTMLInputElement) return;
       event.preventDefault();
       choose(event.clipboardData.files);
@@ -297,7 +346,7 @@ export function Chat({
   });
   async function send(e?: FormEvent) {
     e?.preventDefault();
-    if (lock.current || sending || (!file && !body.trim())) return;
+    if (offline || lock.current || sending || (!file && !body.trim())) return;
     if ([...body].length > 4000) {
       setError("Сообщение длиннее 4000 символов.");
       return;
@@ -342,7 +391,7 @@ export function Chat({
       onDragOver={(e) => {
         if (!e.dataTransfer.types.includes("Files")) return;
         e.preventDefault();
-        if (!sending) setDragging(true);
+        if (!offline && !sending) setDragging(true);
       }}
       onDragLeave={(e) => {
         if (
@@ -394,7 +443,7 @@ export function Chat({
             role="status"
           >
             {activity?.online && <i aria-hidden="true" />}
-            {activityLabel(activity)}
+            {offline ? "Сохранённые сообщения" : activityLabel(activity)}
           </span>
         </div>
       </div>
@@ -432,8 +481,10 @@ export function Chat({
           {!loading && !items.length && !error && (
             <div className="chat-start">
               <MailOpen size={32} />
-              <h3>Начало диалога</h3>
-              <p>Напишите первое сообщение.</p>
+              <h3>
+                {offline ? "Нет сохранённых сообщений" : "Начало диалога"}
+              </h3>
+              {!offline && <p>Напишите первое сообщение.</p>}
             </div>
           )}
           {items.map((m, i) => {
@@ -512,78 +563,86 @@ export function Chat({
             Обновить историю
           </button>
         )}
-        <div className={"preview-slot" + (file ? " expanded" : "")}>
-          <div>
-            {file && (
-              <AttachmentPreview
-                {...draft}
-                file={file}
-                onRemove={() => {
-                  updateDraft(dialog.id, { body });
-                  draftBox.current?.focus();
+        {offline ? (
+          <p className="center-info">
+            Отправка станет доступна после подключения
+          </p>
+        ) : (
+          <>
+            <div className={"preview-slot" + (file ? " expanded" : "")}>
+              <div>
+                {file && (
+                  <AttachmentPreview
+                    {...draft}
+                    file={file}
+                    onRemove={() => {
+                      updateDraft(dialog.id, { body });
+                      draftBox.current?.focus();
+                    }}
+                  />
+                )}
+              </div>
+            </div>
+            <form onSubmit={send}>
+              <IconButton
+                label="Прикрепить"
+                aria-haspopup="dialog"
+                aria-expanded={!!picking}
+                disabled={sending}
+                onClick={(e) => setPicking(e.currentTarget)}
+              >
+                <Paperclip size={20} />
+              </IconButton>
+              <textarea
+                ref={draftBox}
+                aria-label="Текст сообщения"
+                placeholder={file ? "Добавьте подпись…" : "Напишите сообщение…"}
+                rows={1}
+                readOnly={sending}
+                value={body}
+                onBlur={typing.stop}
+                onChange={(e) => {
+                  typing.change(e.target.value);
+                  updateDraft(dialog.id, {
+                    body: e.target.value,
+                    attachment:
+                      attachment && draft.error
+                        ? { ...attachment, clientId: operationId() }
+                        : attachment,
+                  });
+                }}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === "Enter" &&
+                    !e.shiftKey &&
+                    !e.nativeEvent.isComposing
+                  ) {
+                    e.preventDefault();
+                    void send();
+                  }
                 }}
               />
-            )}
-          </div>
-        </div>
-        <form onSubmit={send}>
-          <IconButton
-            label="Прикрепить"
-            aria-haspopup="dialog"
-            aria-expanded={!!picking}
-            disabled={sending}
-            onClick={(e) => setPicking(e.currentTarget)}
-          >
-            <Paperclip size={20} />
-          </IconButton>
-          <textarea
-            ref={draftBox}
-            aria-label="Текст сообщения"
-            placeholder={file ? "Добавьте подпись…" : "Напишите сообщение…"}
-            rows={1}
-            readOnly={sending}
-            value={body}
-            onBlur={typing.stop}
-            onChange={(e) => {
-              typing.change(e.target.value);
-              updateDraft(dialog.id, {
-                body: e.target.value,
-                attachment:
-                  attachment && draft.error
-                    ? { ...attachment, clientId: operationId() }
-                    : attachment,
-              });
-            }}
-            onKeyDown={(e) => {
-              if (
-                e.key === "Enter" &&
-                !e.shiftKey &&
-                !e.nativeEvent.isComposing
-              ) {
-                e.preventDefault();
-                void send();
-              }
-            }}
-          />
-          <button
-            className="send"
-            aria-label="Отправить сообщение"
-            disabled={
-              sending || (!file && !body.trim()) || [...body].length > 4000
-            }
-          >
-            <ArrowUp size={20} />
-          </button>
-        </form>
-        <div className="composer-hint">
-          <span>
-            <CornerDownLeft size={12} /> Enter — отправить · Shift + Enter —
-            новая строка
-          </span>
-          <span className={Array.from(body).length > 4000 ? "invalid" : ""}>
-            {Array.from(body).length} / 4000
-          </span>
-        </div>
+              <button
+                className="send"
+                aria-label="Отправить сообщение"
+                disabled={
+                  sending || (!file && !body.trim()) || [...body].length > 4000
+                }
+              >
+                <ArrowUp size={20} />
+              </button>
+            </form>
+            <div className="composer-hint">
+              <span>
+                <CornerDownLeft size={12} /> Enter — отправить · Shift + Enter —
+                новая строка
+              </span>
+              <span className={Array.from(body).length > 4000 ? "invalid" : ""}>
+                {Array.from(body).length} / 4000
+              </span>
+            </div>
+          </>
+        )}
       </div>
     </section>
   );

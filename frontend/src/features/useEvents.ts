@@ -1,4 +1,4 @@
-import { androidClient } from "../platform";
+import { androidClient, networkAvailable } from "../platform";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Message } from "../api/client";
 
@@ -7,6 +7,7 @@ import type { Activity, SendTyping } from "./activity";
 export function useEvents(
   onMessage: (m: Message) => void,
   onReady: () => void,
+  enabled = true,
 ) {
   const callbacks = useRef({ onMessage, onReady });
   callbacks.current = { onMessage, onReady };
@@ -20,6 +21,11 @@ export function useEvents(
     }
   }, []);
   useEffect(() => {
+    if (!enabled) {
+      setOnline(false);
+      setActivity({});
+      return;
+    }
     let stopped = false,
       timer: ReturnType<typeof setTimeout>,
       current: WebSocket | null = null,
@@ -27,7 +33,7 @@ export function useEvents(
     function connect() {
       clearTimeout(timer);
       const unavailable = androidClient
-        ? window.imsitForeground === false
+        ? !networkAvailable()
         : !navigator.onLine;
       if (stopped || current || unavailable) return;
       let ready = false;
@@ -38,7 +44,7 @@ export function useEvents(
       );
       current = socket;
       socket.onmessage = (e) => {
-        if (stopped || current !== socket) return;
+        if (stopped || current !== socket || !networkAvailable()) return;
         const event = JSON.parse(e.data);
         if (!ready) {
           ready = true;
@@ -66,9 +72,9 @@ export function useEvents(
           window.dispatchEvent(new Event("session-ended"));
           return;
         }
-        if (
-          androidClient ? window.imsitForeground !== false : navigator.onLine
-        ) {
+        if (androidClient && ready)
+          window.dispatchEvent(new Event("imsit-network-error"));
+        if (androidClient ? networkAvailable() : navigator.onLine) {
           timer = setTimeout(connect, delay);
           delay = Math.min(10000, delay * 2);
         }
@@ -83,11 +89,12 @@ export function useEvents(
       setOnline(false);
     }
     function visibilityChanged() {
-      if (window.imsitForeground === false) disconnect();
-      else connect();
+      if (!networkAvailable()) disconnect();
     }
-    if (androidClient)
+    if (androidClient) {
       window.addEventListener("imsit-visibility", visibilityChanged);
+      window.addEventListener("imsit-server", visibilityChanged);
+    }
     window.addEventListener("online", connect);
     window.addEventListener("offline", androidClient ? connect : disconnect);
     connect();
@@ -101,9 +108,9 @@ export function useEvents(
         "offline",
         androidClient ? connect : disconnect,
       );
-      if (androidClient)
-        window.removeEventListener("imsit-visibility", visibilityChanged);
+      window.removeEventListener("imsit-visibility", visibilityChanged);
+      window.removeEventListener("imsit-server", visibilityChanged);
     };
-  }, []);
+  }, [enabled]);
   return { online, activity, sendTyping };
 }

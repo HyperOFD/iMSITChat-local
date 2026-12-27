@@ -39,7 +39,7 @@ jobs:
         working-directory: frontend
       - run: python3 -m unittest discover -s tests
       - run: docker compose -p imsitchat-qa -f compose.yaml -f compose.e2e.yaml up --build -d --wait
-      - run: npx playwright install --with-deps chromium && npm run e2e
+      - run: npx playwright install --with-deps chromium && npm run e2e && npm run test:offline
         working-directory: frontend
       - if: always()
         run: docker compose -p imsitchat-qa -f compose.yaml -f compose.e2e.yaml down

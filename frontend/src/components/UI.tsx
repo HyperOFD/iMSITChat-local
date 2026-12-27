@@ -22,9 +22,11 @@ export function Brand() {
 export function SiteHeader({
   children,
   online,
+  status,
 }: {
   children?: ReactNode;
   online?: boolean;
+  status?: string;
 }) {
   return (
     <header className="site-head">
@@ -33,10 +35,10 @@ export function SiteHeader({
         {online === undefined && (
           <span className="product-kind">Личные сообщения</span>
         )}
-        {online === false && (
+        {(status || online === false) && (
           <span className="status" role="status">
             <i aria-hidden="true" />
-            Подключение…
+            {status || "Подключение…"}
           </span>
         )}
       </div>
@@ -85,7 +87,13 @@ export function Avatar({ name }: { name: string }) {
   );
 }
 
-export function EmptyChat({ searching }: { searching: boolean }) {
+export function EmptyChat({
+  searching,
+  offline,
+}: {
+  searching: boolean;
+  offline: boolean;
+}) {
   return (
     <section className="empty-detail">
       <MessagesSquare
@@ -96,11 +104,13 @@ export function EmptyChat({ searching }: { searching: boolean }) {
       />
       <h2>Ваши сообщения</h2>
       <p>
-        {searching
-          ? "Найдите собеседника по имени в панели слева."
-          : "Откройте диалог из списка или начните новую переписку."}
+        {offline
+          ? "Откройте сохранённый диалог из списка."
+          : searching
+            ? "Найдите собеседника по имени в панели слева."
+            : "Откройте диалог из списка или начните новую переписку."}
       </p>
-      {!searching && (
+      {!offline && !searching && (
         <a className="secondary" href="#/new">
           Найти собеседника <ArrowRight size={16} />
         </a>

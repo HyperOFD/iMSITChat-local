@@ -8,8 +8,11 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -17,6 +20,7 @@ import java.util.function.Consumer;
 
 final class ChatContent extends WebViewClient {
     private final AssetManager assets;
+    private final ServerSession session;
     private final ServerAddress server;
     private final Runnable openSettings;
 
@@ -24,13 +28,14 @@ final class ChatContent extends WebViewClient {
     private final Consumer<Uri> saveAttachment;
     private final DeviceGallery gallery;
 
-    ChatContent(AssetManager assets, ServerAddress server, Runnable openSettings, Runnable pageReady,
+    ChatContent(AssetManager assets, ServerSession session, Runnable openSettings, Runnable pageReady,
                 Consumer<Uri> saveAttachment, DeviceGallery gallery) {
         this.saveAttachment = saveAttachment;
         this.gallery = gallery;
         this.pageReady = pageReady;
         this.assets = assets;
-        this.server = server;
+        this.session = session;
+        this.server = session.server;
         this.openSettings = openSettings;
     }
 
@@ -73,14 +78,18 @@ final class ChatContent extends WebViewClient {
         Uri target = request.getUrl();
         String path = target.getEncodedPath();
         if (!server.contains(target) || path == null) return missing();
-        if (!request.isForMainFrame() && path.startsWith("/api/")) return null;
+        if (!request.isForMainFrame() && path.startsWith("/api/")) {
+            if (session.ready()) return null;
+            return new WebResourceResponse("text/plain", "UTF-8", 503, "Offline",
+                    Collections.singletonMap("Cache-Control", "no-store"), null);
+        }
         if (!request.getMethod().equals("GET")) return missing();
 
         if (!request.isForMainFrame() && path.startsWith("/_device/")) return gallery.serve(path);
         boolean index = "/".equals(path);
         if (!index && (request.isForMainFrame() || !path.matches("/assets/[A-Za-z0-9_.-]+"))) return missing();
         try {
-            InputStream stream = assets.open(index ? "index.html" : path.substring(1));
+            InputStream stream = index ? openIndex() : assets.open(path.substring(1));
             Map<String, String> headers = new HashMap<>();
             headers.put("Cache-Control", "no-store");
             headers.put("X-Content-Type-Options", "nosniff");
@@ -92,6 +101,17 @@ final class ChatContent extends WebViewClient {
         } catch (IOException e) {
             return missing();
         }
+    }
+
+    private InputStream openIndex() throws IOException {
+        StringBuilder html = new StringBuilder();
+        try (InputStreamReader input = new InputStreamReader(
+                assets.open("index.html"), StandardCharsets.UTF_8)) {
+            char[] buffer = new char[1024];
+            int n;
+            while ((n = input.read(buffer)) != -1) html.append(buffer, 0, n);
+        }
+        return new ByteArrayInputStream(session.index(html.toString()).getBytes(StandardCharsets.UTF_8));
     }
 
     private static String mime(String path) {

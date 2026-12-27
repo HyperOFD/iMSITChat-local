@@ -51,5 +51,5 @@ base="http://127.0.0.1:$port"
 health=$(curl --noproxy '*' -fsS --max-time 10 "$base/api/health")
 [[ "$health" == *'"photo"'* && "$health" == *'"file"'* ]]
 page=$(curl --noproxy '*' -fsS --max-time 10 "$base/")
-[[ "$page" == *'name="imsit-version" content="1.3.0"'* ]]
-echo "iMSITChat 1.3.0 готов. Откройте http://localhost:$port и обновите вкладку клавишами ⌘⇧R."
+[[ "$page" == *'name="imsit-version" content="1.4.0"'* ]]
+echo "iMSITChat 1.4.0 готов. Откройте http://localhost:$port и обновите вкладку клавишами ⌘⇧R."

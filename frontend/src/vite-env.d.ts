@@ -2,4 +2,5 @@
 
 interface Window {
   imsitForeground?: boolean;
+  imsitServerReady?: boolean;
 }

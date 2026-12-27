@@ -1,8 +1,12 @@
+import { Archive, Mobile } from "../offline/archive";
+import type { Store } from "../offline/store";
+import { androidClient } from "../platform";
 import { ServerSettings } from "../components/ServerSettings";
 import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -43,11 +47,32 @@ export function Workspace({
   user,
   route,
   onLogout,
+  confirmed,
+  store,
+  storageError,
 }: {
+  confirmed: boolean;
+  store?: Store;
+  storageError: boolean;
   user: User;
   route: string;
   onLogout: () => void;
 }) {
+  const offline = androidClient && !confirmed;
+  const [failed, setFailed] = useState(false);
+  const [progress, setProgress] = useState("");
+  const unavailable = failed || storageError;
+  const archive = useMemo(
+    () =>
+      store && (!unavailable || offline)
+        ? new Archive(store, () => setFailed(true), setProgress)
+        : undefined,
+    [store, unavailable, offline],
+  );
+  useLayoutEffect(() => {
+    setProgress("");
+    return () => archive?.stop();
+  }, [archive]);
   const [dialogs, setDialogs] = useState<Dialog[]>([]),
     [loading, setLoading] = useState(true),
     [error, setError] = useState("");
@@ -74,39 +99,64 @@ export function Workspace({
   }
   const rows = useRef(dialogs);
   rows.current = dialogs;
+  // Render the saved list even if /me or the LAN identity check is pending.
+  useEffect(() => {
+    if (!store) return;
+    let live = true;
+    void store
+      .dialogs()
+      .then((list) => {
+        if (!live) return;
+        setDialogs((old) => (old.length ? old : list.sort(byLatest)));
+        setLoading(false);
+      })
+      .catch(() => setFailed(true));
+    return () => {
+      live = false;
+    };
+  }, [store]);
+
   const refresh = useCallback(async () => {
+    if (offline) return;
     const id = ++fetchId.current;
     try {
       const list = await api<Dialog[]>("/dialogs");
-      if (id === fetchId.current)
-        setDialogs((old) =>
-          list
-            .map((d) => {
-              const prior = old.find((p) => p.id === d.id);
-              return prior &&
-                (prior.last_message?.id ?? 0) > (d.last_message?.id ?? 0)
-                ? prior
-                : d;
-            })
-            .sort(
-              (a, b) =>
-                (b.last_message?.id ?? 0) - (a.last_message?.id ?? 0) ||
-                b.id - a.id,
-            ),
-        );
+      if (id !== fetchId.current) return;
+      setError("");
+      archive?.refresh(list);
+      setDialogs((old) =>
+        list
+          .map((d) => {
+            const prior = old.find((p) => p.id === d.id);
+            return prior &&
+              (prior.last_message?.id ?? 0) > (d.last_message?.id ?? 0)
+              ? prior
+              : d;
+          })
+          .sort(byLatest),
+      );
     } catch (e) {
       if (id === fetchId.current) setError(explain(e));
     } finally {
       if (id === fetchId.current) setLoading(false);
     }
-  }, []);
+  }, [offline, archive]);
   useEffect(() => {
+    if (offline) {
+      setLoading(false);
+      setError("");
+      return;
+    }
     void refresh();
+    // Also repair missed events when the socket silently stalls or only REST works.
+    const timer = androidClient ? setInterval(refresh, 30000) : undefined;
     return () => {
+      clearInterval(timer);
       fetchId.current++;
     };
-  }, [refresh]);
+  }, [refresh, offline]);
   const onMessage = (m: Message) => {
+    archive?.receive(m);
     listener.current?.(m);
     if (!rows.current.some((d) => d.id === m.dialog_id)) {
       void refresh();
@@ -119,20 +169,20 @@ export function Workspace({
             ? { ...d, last_message: m }
             : d,
         )
-        .sort(
-          (a, b) =>
-            (b.last_message?.id ?? 0) - (a.last_message?.id ?? 0) ||
-            b.id - a.id,
-        ),
+        .sort(byLatest),
     );
   };
-  const { online, activity, sendTyping } = useEvents(onMessage, () => {
-    setError("");
-    setRev((n) => n + 1);
-    void refresh();
-  });
-  const searching = route === "/new",
-    admin = route === "/admin" && user.role === "admin";
+  const { online, activity, sendTyping } = useEvents(
+    onMessage,
+    () => {
+      setError("");
+      setRev((n) => n + 1);
+      void refresh();
+    },
+    confirmed,
+  );
+  const searching = !offline && route === "/new",
+    admin = !offline && route === "/admin" && user.role === "admin";
   const match = route.match(/^\/dialogs\/(\d+)$/);
   const did = match ? Number(match[1]) : null,
     selected = dialogs.find((d) => d.id === did);
@@ -199,20 +249,21 @@ export function Workspace({
   function open(d: Dialog) {
     fetchId.current++;
     setLoading(false);
+    archive?.refresh([d], false);
     setDialogs((old) => [d, ...old.filter((x) => x.id !== d.id)]);
     setQuery("");
     location.hash = "/dialogs/" + d.id;
   }
   return (
     <div className="workspace">
-      <SiteHeader online={online}>
+      <SiteHeader online={online} status={offline ? "Офлайн" : progress}>
         <ServerSettings compact />
         <span className="head-divider" />
         <span className="account" title={"@" + user.username}>
           <Avatar name={user.username} />
           <span className="user-name">@{user.username}</span>
         </span>
-        {user.role === "admin" && (
+        {!offline && user.role === "admin" && (
           <a
             className="icon-btn"
             href="#/admin"
@@ -222,11 +273,16 @@ export function Workspace({
             <ShieldCheck size={19} />
           </a>
         )}
-        <IconButton label="Выйти" onClick={leave} disabled={leaving}>
+        <IconButton label="Выйти" onClick={leave} disabled={leaving || offline}>
           <LogOut size={18} />
         </IconButton>
       </SiteHeader>
-      {error && (
+      {unavailable && (
+        <div className="workspace-error">
+          <ErrorBox message="Не удалось сохранить данные на телефоне. Проверьте свободное место." />
+        </div>
+      )}
+      {error && !offline && (
         <div className="workspace-error">
           <ErrorBox message={error} />
           <button
@@ -261,6 +317,7 @@ export function Workspace({
                   </h1>
                   <button
                     className="add"
+                    disabled={offline}
                     aria-label="Новый диалог"
                     title="Новый диалог"
                     onClick={() => (location.hash = "/new")}
@@ -326,9 +383,13 @@ export function Workspace({
                     <div className="side-empty">
                       <Mail />
                       <strong>
-                        {query ? "Диалоги не найдены" : "Пока нет диалогов"}
+                        {query
+                          ? "Диалоги не найдены"
+                          : offline
+                            ? "Нет сохранённых диалогов"
+                            : "Пока нет диалогов"}
                       </strong>
-                      {!query && (
+                      {!query && !offline && (
                         <button
                           className="text-link"
                           onClick={() => (location.hash = "/new")}
@@ -343,19 +404,21 @@ export function Workspace({
             )}
           </aside>
           {selected ? (
-            <Chat
-              key={selected.id}
-              heading={detailHeading}
-              dialog={selected}
-              user={user}
-              revision={rev}
-              activity={activity[selected.id]}
-              sendTyping={sendTyping}
-              listener={listener}
-              draft={drafts.get(selected.id) ?? { body: "" }}
-              updateDraft={updateDraft}
-              onSaved={onMessage}
-            />
+            <Mobile.Provider value={{ archive, offline }}>
+              <Chat
+                key={selected.id}
+                heading={detailHeading}
+                dialog={selected}
+                user={user}
+                revision={rev}
+                activity={activity[selected.id]}
+                sendTyping={sendTyping}
+                listener={listener}
+                draft={drafts.get(selected.id) ?? { body: "" }}
+                updateDraft={updateDraft}
+                onSaved={onMessage}
+              />
+            </Mobile.Provider>
           ) : did !== null && loading ? (
             <section className="empty-detail" role="status">
               Загрузка чата…
@@ -370,10 +433,14 @@ export function Workspace({
               </a>
             </section>
           ) : (
-            <EmptyChat searching={searching} />
+            <EmptyChat searching={searching} offline={offline} />
           )}
         </main>
       )}
     </div>
   );
+}
+
+function byLatest(a: Dialog, b: Dialog) {
+  return (b.last_message?.id ?? 0) - (a.last_message?.id ?? 0) || b.id - a.id;
 }

@@ -1,44 +1,31 @@
 import { ServerSettings } from "./components/ServerSettings";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "@fontsource-variable/lora/wght.css";
 import "./styles.css";
-import { api, ApiError, explain, type User } from "./api/client";
+import { useSession } from "./offline/useSession";
 import { SiteHeader, ErrorBox } from "./components/UI";
 import { Auth } from "./pages/Auth";
 import { Workspace } from "./pages/Workspace";
 
 function App() {
-  const [user, setUser] = useState<User | null>(null),
-    [loading, setLoading] = useState(true),
-    [error, setError] = useState(""),
-    [route, setRoute] = useState(location.hash.slice(1));
-  function logout() {
-    setUser(null);
-    location.hash = "/login";
-  }
-  const restore = useCallback(async () => {
-    setError("");
-    setLoading(true);
-    try {
-      setUser(await api<User>("/me"));
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 401) setUser(null);
-      else setError(explain(e));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const {
+    user,
+    confirmed,
+    loading,
+    error,
+    storageError,
+    store,
+    restore,
+    identify,
+    logout,
+  } = useSession();
+  const [route, setRoute] = useState(location.hash.slice(1));
   useEffect(() => {
-    void restore();
     const navigate = () => setRoute(location.hash.slice(1));
     window.addEventListener("hashchange", navigate);
-    window.addEventListener("session-ended", logout);
-    return () => {
-      window.removeEventListener("hashchange", navigate);
-      window.removeEventListener("session-ended", logout);
-    };
-  }, [restore]);
+    return () => window.removeEventListener("hashchange", navigate);
+  }, []);
   useEffect(() => {
     if (loading || error) return;
     const allowed = user
@@ -69,13 +56,21 @@ function App() {
       </>
     );
   return user ? (
-    <Workspace key={user.id} user={user} route={route} onLogout={logout} />
+    <Workspace
+      key={user.id + "-" + user.username}
+      confirmed={confirmed}
+      store={store}
+      storageError={storageError}
+      user={user}
+      route={route}
+      onLogout={logout}
+    />
   ) : (
     <Auth
       key={route === "/register" ? "register" : "login"}
       register={route === "/register"}
       onLogin={(u) => {
-        setUser(u);
+        void identify(u);
         location.hash = "/dialogs";
       }}
     />
