@@ -12,6 +12,15 @@ async def user_by_id(db, uid):
     return await db.get(User, uid)
 
 
+async def update_profile(db, uid, changes):
+    stmt = update(User).where(User.id == uid).values(changes).returning(User)
+    return await db.scalar(stmt)
+
+
+async def avatar(db, avatar_id):
+    return await db.scalar(select(User.avatar_webp).where(User.avatar_id == avatar_id))
+
+
 def add_session(db, digest, uid, expires_at):
     db.add(LoginSession(digest=digest, user_id=uid, expires_at=expires_at))
 
@@ -65,7 +74,15 @@ async def users_page(db, after):
 
 async def session_account(db, digest):
     stmt = (
-        select(LoginSession.expires_at, User.id, User.username, User.role)
+        select(
+            LoginSession.expires_at,
+            User.id,
+            User.username,
+            User.role,
+            User.display_name,
+            User.status,
+            User.avatar_id,
+        )
         .join_from(LoginSession, User)
         .where(LoginSession.digest == digest)
     )

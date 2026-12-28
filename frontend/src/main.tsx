@@ -5,6 +5,8 @@ import "@fontsource-variable/lora/wght.css";
 import "./styles.css";
 import { useSession } from "./offline/useSession";
 import { SiteHeader, ErrorBox } from "./components/UI";
+import { ThemeProvider } from "./components/ThemePicker";
+import { AvatarProvider } from "./components/Avatar";
 import { Auth } from "./pages/Auth";
 import { Workspace } from "./pages/Workspace";
 
@@ -18,6 +20,7 @@ function App() {
     store,
     restore,
     identify,
+    updateProfile,
     logout,
   } = useSession();
   const [route, setRoute] = useState(location.hash.slice(1));
@@ -31,6 +34,7 @@ function App() {
     const allowed = user
       ? /^\/dialogs(?:\/\d+)?$/.test(route) ||
         route === "/new" ||
+        route === "/profile" ||
         (route === "/admin" && user.role === "admin")
       : ["/register", "/login"].includes(route);
     if (!allowed) location.replace("#" + (user ? "/dialogs" : "/login"));
@@ -56,15 +60,21 @@ function App() {
       </>
     );
   return user ? (
-    <Workspace
+    <AvatarProvider
       key={user.id + "-" + user.username}
-      confirmed={confirmed}
       store={store}
-      storageError={storageError}
-      user={user}
-      route={route}
-      onLogout={logout}
-    />
+      offline={!confirmed}
+    >
+      <Workspace
+        confirmed={confirmed}
+        store={store}
+        storageError={storageError}
+        user={user}
+        onProfileChange={updateProfile}
+        route={route}
+        onLogout={logout}
+      />
+    </AvatarProvider>
   ) : (
     <Auth
       key={route === "/register" ? "register" : "login"}
@@ -76,4 +86,8 @@ function App() {
     />
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+createRoot(document.getElementById("root")!).render(
+  <ThemeProvider>
+    <App />
+  </ThemeProvider>,
+);

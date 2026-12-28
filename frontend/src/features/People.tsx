@@ -1,7 +1,8 @@
+import { Avatar } from "../components/Avatar";
 import { useEffect, useState } from "react";
 import { ArrowLeft, ArrowUpRight, Search, UsersRound } from "lucide-react";
 import { api, explain, type Dialog, type Peer } from "../api/client";
-import { Avatar, ErrorBox, IconButton } from "../components/UI";
+import { ErrorBox, IconButton } from "../components/UI";
 
 export function People({
   onOpen,
@@ -21,7 +22,7 @@ export function People({
     setRows([]);
     setError("");
     if (!term) {
-      setStatus("Введите имя собеседника.");
+      setStatus("Введите логин собеседника.");
       return;
     }
     if (!/^[A-Za-z0-9_]{1,32}$/.test(term)) {
@@ -73,7 +74,7 @@ export function People({
         <input
           autoFocus
           aria-label="Поиск собеседника"
-          placeholder="Имя собеседника"
+          placeholder="Логин собеседника"
           value={q}
           onChange={(e) => query(e.target.value)}
         />
@@ -93,8 +94,15 @@ export function People({
             onClick={() => start(p)}
             disabled={working}
           >
-            <Avatar name={p.username} />
-            <strong>{p.username}</strong>
+            <Avatar peer={p} />
+            <span className="person-info">
+              <strong>{p.username}</strong>
+              {p.status && (
+                <span dir="auto" title={p.status}>
+                  {p.status}
+                </span>
+              )}
+            </span>
             <ArrowUpRight size={16} />
           </button>
         ))}

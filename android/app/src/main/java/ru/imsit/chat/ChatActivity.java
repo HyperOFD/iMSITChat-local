@@ -96,10 +96,11 @@ public final class ChatActivity extends Activity {
         WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0);
         photos = new PhotoActions(this, session, worker);
         chat.setWebChromeClient(photos);
-        chat.setWebViewClient(new ChatContent(getAssets(), session, this::showServerDialog,
+        chat.setWebViewClient(new ChatContent(getAssets(), session, getPreferences(MODE_PRIVATE),
+                this::showServerDialog,
                 this::pageReady, photos::save, new DeviceGallery(this)));
         root.addView(chat);
-        boolean knownRoute = route != null && route.matches("/(login|register|new|admin|dialogs(/[0-9]+)?)");
+        boolean knownRoute = route != null && route.matches("/(login|register|new|admin|profile|dialogs(/[0-9]+)?)");
         chat.loadUrl(session.server.origin + "/" + (knownRoute ? "#" + route : ""));
     }
 
@@ -315,7 +316,7 @@ public final class ChatActivity extends Activity {
 
     private void navigateBack() {
         String route = route();
-        if (route != null && route.startsWith("/dialogs/")) {
+        if (route != null && (route.startsWith("/dialogs/") || route.equals("/profile"))) {
             WebView current = chat;
             current.evaluateJavascript(
                     "!window.dispatchEvent(new Event('imsit-back',{cancelable:true}))",

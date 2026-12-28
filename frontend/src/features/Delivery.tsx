@@ -1,3 +1,4 @@
+import { Avatar } from "../components/Avatar";
 import {
   Check,
   CheckCheck,
@@ -6,8 +7,7 @@ import {
   LoaderCircle,
 } from "lucide-react";
 import { PhotoTile, type ViewablePhoto } from "./Photos";
-import { clock, type Receipt } from "../api/client";
-import { Avatar } from "../components/UI";
+import { clock, type Peer, type Receipt } from "../api/client";
 import type { Outbox } from "../offline/useOutbox";
 import type { Queued } from "../offline/outboxTypes";
 
@@ -31,12 +31,12 @@ export function Delivery({ id, receipt }: { id: number; receipt?: Receipt }) {
 export function OutgoingBubble({
   item,
   outbox,
-  name,
+  user,
   open,
 }: {
   item: Queued;
   outbox: Outbox;
-  name: string;
+  user: Peer;
   open: (photo: ViewablePhoto) => void;
 }) {
   const photo = item.photo && { file: item.photo, caption: item.body };
@@ -46,7 +46,7 @@ export function OutgoingBubble({
     <div data-client-id={item.client_id} className="message own">
       <div className="bubble">
         <span className="message-who">
-          <Avatar name={name} />
+          <Avatar peer={user} />
           Вы
         </span>
         {photo && (

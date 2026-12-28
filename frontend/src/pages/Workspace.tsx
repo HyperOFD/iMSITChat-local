@@ -1,10 +1,10 @@
+import { Avatar } from "../components/Avatar";
 import { useOutbox } from "../offline/useOutbox";
 import { useReceipts } from "../features/useReceipts";
 import { Delivery } from "../features/Delivery";
 import { Archive, Mobile } from "../offline/archive";
 import type { Store } from "../offline/store";
 import { androidClient } from "../platform";
-import { ServerSettings } from "../components/ServerSettings";
 import {
   useCallback,
   useEffect,
@@ -13,14 +13,7 @@ import {
   useRef,
   useState,
 } from "react";
-import {
-  LogOut,
-  Mail,
-  MessageSquarePlus,
-  SquarePen,
-  Search,
-  ShieldCheck,
-} from "lucide-react";
+import { Mail, MessageSquarePlus, SquarePen, Search } from "lucide-react";
 import {
   api,
   clock,
@@ -32,17 +25,16 @@ import {
   type User,
 } from "../api/client";
 import {
-  Avatar,
   SiteHeader,
   EmptyChat,
   focusHeading,
   ErrorBox,
-  IconButton,
 } from "../components/UI";
 import { People } from "../features/People";
 import { activityLabel } from "../features/activity";
 import { useEvents } from "../features/useEvents";
 import { Admin } from "./Admin";
+import { Profile } from "./Profile";
 import { Chat } from "./Chat";
 import type { Draft } from "../features/Photos";
 import { reduceMotion } from "../features/useModal";
@@ -51,6 +43,7 @@ export function Workspace({
   user,
   route,
   onLogout,
+  onProfileChange,
   confirmed,
   store,
   storageError,
@@ -61,6 +54,7 @@ export function Workspace({
   user: User;
   route: string;
   onLogout: () => void;
+  onProfileChange: (user: User) => void;
 }) {
   const offline = androidClient && !confirmed;
   const [failed, setFailed] = useState(false);
@@ -212,22 +206,36 @@ export function Workspace({
     },
     confirmed,
     receipts.accept,
+    (uid, avatarId) => {
+      if (uid === user.id) {
+        onProfileChange({ ...user, avatar_id: avatarId ?? undefined });
+      } else {
+        void refresh();
+      }
+    },
   );
-  const searching = !offline && route === "/new",
-    admin = !offline && route === "/admin" && user.role === "admin";
-  const match = route.match(/^\/dialogs\/(\d+)$/);
+  const admin = !offline && route === "/admin" && user.role === "admin";
+  const profile = route === "/profile" || (offline && route === "/admin");
+  // Keep the original pane mounted to preserve search, drafts and scroll.
+  const [lastPane, setLastPane] = useState("");
+  useLayoutEffect(() => {
+    if (route.startsWith("/dialogs") || route === "/new") setLastPane(route);
+  }, [route]);
+  const pane = profile || admin ? lastPane : route;
+  const searching = !offline && pane === "/new";
+  const match = pane.match(/^\/dialogs\/(\d+)$/);
   const did = match ? Number(match[1]) : null,
     selected = dialogs.find((d) => d.id === did);
   const detailHeading = useRef<HTMLHeadingElement>(null);
   const wantsFocus = useRef(false);
   useLayoutEffect(() => {
-    wantsFocus.current = true;
+    wantsFocus.current = !profile && !admin;
     const userFocused = () => {
       wantsFocus.current = false;
     };
     document.addEventListener("focusin", userFocused);
     return () => document.removeEventListener("focusin", userFocused);
-  }, [route]);
+  }, [route, profile, admin]);
   useLayoutEffect(() => {
     if (wantsFocus.current && detailHeading.current) {
       focusHeading(detailHeading.current);
@@ -300,25 +308,17 @@ export function Workspace({
   return (
     <div className="workspace">
       <SiteHeader online={online} status={offline ? "Офлайн" : progress}>
-        <ServerSettings compact />
-        <span className="head-divider" />
-        <span className="account" title={"@" + user.username}>
-          <Avatar name={user.username} />
-          <span className="user-name">@{user.username}</span>
-        </span>
-        {!offline && user.role === "admin" && (
+        {!profile && (
           <a
-            className="icon-btn"
-            href="#/admin"
-            title="Пользователи"
-            aria-label="Пользователи"
+            className="account"
+            href="#/profile"
+            title={"@" + user.username}
+            aria-label="Профиль"
           >
-            <ShieldCheck size={19} />
+            <Avatar peer={user} />
+            <span className="user-name">@{user.username}</span>
           </a>
         )}
-        <IconButton label="Выйти" onClick={leave} disabled={leaving || offline}>
-          <LogOut size={18} />
-        </IconButton>
       </SiteHeader>
       {(unavailable || receipts.failed || outbox.warning) && (
         <div className="workspace-error">
@@ -344,10 +344,24 @@ export function Workspace({
           </button>
         </div>
       )}
-      {admin ? (
-        <Admin />
-      ) : (
-        <main className={"desk " + (did !== null ? "detail-open" : "")}>
+      {profile && (
+        <Profile
+          user={user}
+          offline={offline}
+          onChange={onProfileChange}
+          onBack={() =>
+            lastPane ? history.back() : location.replace("#/dialogs")
+          }
+          onLogout={leave}
+          leaving={leaving}
+        />
+      )}
+      {admin && <Admin />}
+      {pane && (
+        <main
+          hidden={profile || admin}
+          className={"desk " + (did !== null ? "detail-open" : "")}
+        >
           <aside className="sidebar">
             {searching ? (
               <People
@@ -402,7 +416,7 @@ export function Workspace({
                             className="peer-avatar"
                             title={activityLabel(activity[d.id])}
                           >
-                            <Avatar name={d.peer.username} />
+                            <Avatar peer={d.peer} />
                             {activity[d.id]?.online && (
                               <i aria-label="В сети" role="img" />
                             )}
@@ -476,6 +490,7 @@ export function Workspace({
             <Mobile.Provider value={{ archive, offline }}>
               <Chat
                 key={selected.id}
+                hidden={profile || admin}
                 heading={detailHeading}
                 dialog={selected}
                 user={user}

@@ -1,5 +1,6 @@
 package ru.imsit.chat;
 
+import android.content.SharedPreferences;
 import android.content.res.AssetManager;
 import android.net.Uri;
 import android.webkit.CookieManager;
@@ -22,13 +23,15 @@ final class ChatContent extends WebViewClient {
     private final AssetManager assets;
     private final ServerSession session;
     private final ServerAddress server;
+    private final SharedPreferences preferences;
     private final Runnable openSettings;
 
     private final Runnable pageReady;
     private final Consumer<Uri> saveAttachment;
     private final DeviceGallery gallery;
 
-    ChatContent(AssetManager assets, ServerSession session, Runnable openSettings, Runnable pageReady,
+    ChatContent(AssetManager assets, ServerSession session, SharedPreferences preferences,
+                Runnable openSettings, Runnable pageReady,
                 Consumer<Uri> saveAttachment, DeviceGallery gallery) {
         this.saveAttachment = saveAttachment;
         this.gallery = gallery;
@@ -36,6 +39,7 @@ final class ChatContent extends WebViewClient {
         this.assets = assets;
         this.session = session;
         this.server = session.server;
+        this.preferences = preferences;
         this.openSettings = openSettings;
     }
 
@@ -78,6 +82,14 @@ final class ChatContent extends WebViewClient {
         Uri target = request.getUrl();
         String path = target.getEncodedPath();
         if (!server.contains(target) || path == null) return missing();
+        if (!request.isForMainFrame() && request.getMethod().equals("POST")
+                && (path.equals("/_device/theme/light") || path.equals("/_device/theme/dark"))) {
+            // This callback runs off the UI thread. Persist before acknowledging the change.
+            if (!preferences.edit().putString("theme", target.getLastPathSegment()).commit())
+                return missing();
+            return new WebResourceResponse("text/plain", "UTF-8", 204, "No Content",
+                    Collections.singletonMap("Cache-Control", "no-store"), null);
+        }
         if (!request.isForMainFrame() && path.startsWith("/api/")) {
             if (session.ready()) return null;
             return new WebResourceResponse("text/plain", "UTF-8", 503, "Offline",
@@ -111,7 +123,8 @@ final class ChatContent extends WebViewClient {
             int n;
             while ((n = input.read(buffer)) != -1) html.append(buffer, 0, n);
         }
-        return new ByteArrayInputStream(session.index(html.toString()).getBytes(StandardCharsets.UTF_8));
+        String index = session.index(html.toString(), preferences.getString("theme", ""));
+        return new ByteArrayInputStream(index.getBytes(StandardCharsets.UTF_8));
     }
 
     private static String mime(String path) {

@@ -1,3 +1,4 @@
+import { Avatar } from "../components/Avatar";
 import { Delivery, OutgoingBubble } from "../features/Delivery";
 import { useVisibleRead } from "../features/useReceipts";
 import { storageWarning, type Outbox } from "../offline/useOutbox";
@@ -37,6 +38,7 @@ import {
 } from "../api/client";
 import {
   AttachmentPreview,
+  attachmentError,
   FileCard,
   PhotoTile,
   PhotoViewer,
@@ -46,8 +48,9 @@ import {
   type ViewablePhoto,
 } from "../features/Photos";
 import { AttachmentSheet } from "../features/AttachmentSheet";
+import { PeerProfile } from "../features/PeerProfile";
 import { reduceMotion } from "../features/useModal";
-import { Avatar, ErrorBox, IconButton } from "../components/UI";
+import { ErrorBox, IconButton } from "../components/UI";
 
 import {
   activityLabel,
@@ -57,6 +60,7 @@ import {
 } from "../features/activity";
 
 interface Props {
+  hidden: boolean;
   heading: RefObject<HTMLHeadingElement | null>;
   activity?: Activity;
   sendTyping: SendTyping;
@@ -71,6 +75,7 @@ interface Props {
   updateDraft: (id: number, draft?: Draft) => void;
 }
 export function Chat({
+  hidden,
   heading,
   dialog,
   user,
@@ -91,6 +96,7 @@ export function Chat({
     [loading, setLoading] = useState(true),
     [older, setOlder] = useState(false);
   const [error, setError] = useState(""),
+    [showPeer, setShowPeer] = useState(false),
     [viewing, setViewing] = useState<ViewablePhoto | null>(null),
     [picking, setPicking] = useState<HTMLButtonElement | null>(null),
     [dragging, setDragging] = useState(false),
@@ -115,7 +121,8 @@ export function Chat({
   const tail = queued.at(-1)?.seq;
   const lastQueued = useRef<number | undefined>(undefined);
   const incoming = useRef<number | null>(null);
-  useVisibleRead(scroll, items, user.id, !!viewing || !!picking, report);
+  const obscured = hidden || !!viewing || !!picking || showPeer;
+  useVisibleRead(scroll, items, user.id, obscured, report);
   const scrollMotion = useRef<Animation | undefined>(undefined);
   useLayoutEffect(() => {
     const el = scroll.current!;
@@ -323,19 +330,14 @@ export function Chat({
     if (!input) return;
     input.style.height = "auto";
     input.style.height = input.scrollHeight + "px";
-  }, [body, offline]);
+  }, [body, offline, hidden]);
   function pick(candidate: File, kind: UploadKind) {
     // A native picker may finish while /me is still being rechecked.
     if (sending) return;
-    let reason = "";
-    if (offline && kind === "file")
-      reason =
-        "Для отправки файла нужно подключение. Без сети можно выбрать фотографию.";
-    else if (!candidate.size) reason = "Выберите непустой файл.";
-    else if (kind === "photo" && !photoFormats.includes(candidate.type))
-      reason = "Выберите фотографию JPEG, PNG или WebP.";
-    else if (candidate.size > 15 * 1024 * 1024)
-      reason = "Вложение должно быть не больше 15 МБ.";
+    const reason =
+      offline && kind === "file"
+        ? "Для отправки файла нужно подключение. Без сети можно выбрать фотографию."
+        : attachmentError(candidate, kind);
     setError("");
     updateDraft(
       dialog.id,
@@ -361,7 +363,7 @@ export function Chat({
   }
   useEffect(() => {
     function paste(event: ClipboardEvent) {
-      if (viewing || picking || !event.clipboardData?.files.length) return;
+      if (obscured || !event.clipboardData?.files.length) return;
       if (event.target instanceof HTMLInputElement) return;
       event.preventDefault();
       choose(event.clipboardData.files);
@@ -482,6 +484,13 @@ export function Chat({
       {viewing && (
         <PhotoViewer photo={viewing} onClose={() => setViewing(null)} />
       )}
+      {showPeer && (
+        <PeerProfile
+          peer={dialog.peer}
+          offline={offline}
+          onClose={() => setShowPeer(false)}
+        />
+      )}
       <div className="chat-head">
         <span className="mobile-back">
           <IconButton
@@ -491,18 +500,29 @@ export function Chat({
             <ArrowLeft />
           </IconButton>
         </span>
-        <Avatar name={dialog.peer.username} />
-        <div>
-          <h2 tabIndex={-1} ref={heading}>
-            {dialog.peer.username}
-          </h2>
-          <span
-            className={"peer-activity" + (activity?.online ? " is-online" : "")}
-            role="status"
-          >
-            {activity?.online && <i aria-hidden="true" />}
-            {offline ? "Отправим при подключении" : activityLabel(activity)}
-          </span>
+        <div className="peer-heading">
+          <Avatar peer={dialog.peer} />
+          <div>
+            <h2 tabIndex={-1} ref={heading}>
+              {dialog.peer.username}
+            </h2>
+            <span
+              className={
+                "peer-activity" + (activity?.online ? " is-online" : "")
+              }
+              role="status"
+            >
+              {activity?.online && <i aria-hidden="true" />}
+              {offline ? "Отправим при подключении" : activityLabel(activity)}
+            </span>
+          </div>
+          <button
+            type="button"
+            aria-label="Профиль собеседника"
+            title="Профиль собеседника"
+            aria-haspopup="dialog"
+            onClick={() => setShowPeer(true)}
+          />
         </div>
       </div>
       <div
@@ -561,9 +581,7 @@ export function Chat({
                 >
                   <div className="bubble">
                     <span className="message-who">
-                      <Avatar
-                        name={own ? user.username : dialog.peer.username}
-                      />
+                      <Avatar peer={own ? user : dialog.peer} />
                       <span>{own ? "Вы" : dialog.peer.username}</span>
                     </span>
                     {m.files?.length ? (
@@ -610,7 +628,7 @@ export function Chat({
                   )}
                   <OutgoingBubble
                     item={item}
-                    name={user.username}
+                    user={user}
                     outbox={outbox}
                     open={setViewing}
                   />

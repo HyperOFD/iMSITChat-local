@@ -40,6 +40,23 @@ def test_alpha_is_preserved():
         assert result.getpixel((1, 1))[3] == 0
 
 
+@pytest.mark.parametrize("fmt", ["PNG", "JPEG", "WEBP"])
+def test_avatar_center_crop_and_orientation(fmt):
+    source = Image.new("RGB", (800, 400), "green")
+    source.paste("red", (200, 0, 400, 400))
+    source.paste("blue", (400, 0, 600, 400))
+    exif = Image.Exif()
+    exif[274] = 6
+    exif[270] = "metadata to strip"
+    data = BytesIO()
+    source.save(data, fmt, exif=exif)
+    with Image.open(BytesIO(photos.prepare_avatar(data.getvalue()))) as avatar:
+        assert avatar.format == "WEBP" and avatar.size == (256, 256)
+        assert not avatar.getexif()
+        assert avatar.getpixel((128, 16))[0] > 220
+        assert avatar.getpixel((128, 240))[2] > 220
+
+
 @pytest.mark.parametrize(
     "data", [b"", b"invalid", b"<svg/>", image_bytes("GIF"), image_bytes()[:45]]
 )
@@ -49,10 +66,11 @@ def test_invalid_or_disallowed_images(data):
     assert exc.value.status == 422
 
 
-def test_reject_animation():
+@pytest.mark.parametrize("prepare", [photos.prepare, photos.prepare_avatar])
+def test_reject_animation(prepare):
     data = image_bytes("WEBP", save_all=True, append_images=[Image.new("RGB", (600, 300))])
     with pytest.raises(Problem) as exc:
-        photos.prepare(data)
+        prepare(data)
     assert exc.value.status == 422
 
 

@@ -33,14 +33,24 @@ async function register(page, username) {
   await expect(page.locator(".account .avatar")).toHaveText(
     username.slice(0, 2).toUpperCase(),
   );
+  await expect(page.locator(".account .user-name")).toHaveText("@" + username);
 }
 const suffix = Date.now().toString(36);
 const phoneName = "android_" + suffix;
 const webName = "desktop_" + suffix;
+const profile = (page) =>
+  page.getByRole("link", { name: "Профиль", exact: true });
 try {
   let phone = await androidPage();
   await phone.locator(".auth-card, .workspace").first().waitFor();
-  if (await phone.getByText(/^@android_[a-z0-9]+$/).count()) {
+  if (await phone.locator(".workspace").count()) {
+    if (new URL(phone.url()).hash === "#/profile")
+      await phone.getByRole("button", { name: "Назад", exact: true }).click();
+    await expect(profile(phone)).toHaveAttribute(
+      "title",
+      /^@android_[a-z0-9]+$/,
+    );
+    await profile(phone).click();
     await phone.getByRole("button", { name: "Выйти" }).click();
   }
   browser = await chromium.launch({
@@ -77,21 +87,74 @@ try {
   await expect(phone.locator(".bubble p").last()).toHaveText(
     "Сообщение в фоне",
   );
-  await phone.getByRole("heading", { name: webName }).click();
+  await phone.getByRole("button", { name: "Профиль собеседника" }).click();
+  const peer = phone.getByRole("dialog", { name: "Профиль собеседника" });
+  await expect(peer).toContainText(webName);
+  await device.shell("input keyevent KEYCODE_BACK");
+  await expect(peer).toHaveCount(0);
+  await profile(phone).click();
+  await expect(
+    phone.getByRole("link", { name: "Адрес сервера" }),
+  ).toBeVisible();
+  await phone.getByLabel("Выбрать фото профиля").setInputFiles({
+    name: "avatar.png",
+    mimeType: "image/png",
+    buffer: await desktop.locator(".brand").screenshot(),
+  });
+  await expect(phone.getByAltText("Предпросмотр фото профиля")).toBeVisible();
+  await phone.getByRole("button", { name: "Сохранить" }).click();
+  await expect(phone.locator(".profile .avatar img")).toHaveJSProperty(
+    "naturalWidth",
+    256,
+  );
+  await expect(desktop.locator(".chat-head .avatar img")).toHaveJSProperty(
+    "naturalWidth",
+    256,
+  );
+  await expect(desktop.locator(".message-who .avatar img")).toHaveCount(1);
+  const status = "Отвечу вечером";
+  await phone.getByRole("button", { name: "Установить статус" }).click();
+  await phone.getByRole("textbox", { name: "Статус" }).fill(status);
+  await phone.getByRole("button", { name: "Сохранить" }).click();
+  await expect(phone.getByText(status)).toBeVisible();
+  await desktop.getByRole("button", { name: "Профиль собеседника" }).click();
+  await expect(desktop.getByRole("dialog")).toContainText(status);
+  await desktop.keyboard.press("Escape");
+  const root = phone.locator("html");
+  const next =
+    (await root.getAttribute("data-theme")) === "light" ? "dark" : "light";
+  await phone.getByRole("button", { name: /^Включить .* тему$/ }).click();
+  await expect(root).toHaveAttribute("data-theme", next);
+  await device.shell("input keyevent KEYCODE_BACK");
+  await expect(phone.getByRole("heading", { name: webName })).toBeVisible();
   await device.shell("input keyevent KEYCODE_BACK");
   await expect(phone.getByRole("heading", { name: "Диалоги" })).toBeVisible();
   await device.shell("am force-stop ru.imsit.chat");
   await device.shell("am start -W -n ru.imsit.chat/.ChatActivity");
   phone = await androidPage();
-  await expect(phone.getByText("@" + phoneName, { exact: true })).toBeVisible();
+  await expect(profile(phone)).toHaveAttribute("title", "@" + phoneName);
+  await expect(profile(phone).locator(".avatar img")).toHaveJSProperty(
+    "naturalWidth",
+    256,
+  );
+  await expect(phone.locator("html")).toHaveAttribute("data-theme", next);
   await phone.getByRole("link", { name: new RegExp(webName) }).click();
   await expect(phone.locator(".bubble p")).toHaveCount(3);
+  await profile(phone).click();
+  await expect(phone.getByText(status)).toBeVisible();
+  await phone.getByRole("button", { name: "Удалить фото" }).click();
+  await device.shell("input keyevent KEYCODE_BACK");
+  await expect(phone.locator(".profile .avatar img")).toBeVisible();
+  await phone.getByRole("button", { name: "Удалить фото" }).click();
+  await phone.getByRole("button", { name: "Удалить", exact: true }).click();
+  await expect(phone.locator(".profile .avatar")).toHaveText("AN");
+  await expect(desktop.locator(".chat-head .avatar")).toHaveText("AN");
   await phone.getByRole("button", { name: "Выйти" }).click();
   await expect(
     phone.getByRole("heading", { name: "Вход в аккаунт" }),
   ).toBeVisible();
   console.log(
-    "Android ↔ браузер: регистрация, диалог, сообщения, набор, фон, возврат, системная навигация, сессия и выход проверены.",
+    "Проверены регистрация, переписка Android с браузером, фон, навигация, фото профиля, статус, тема, сохранение сессии и выход.",
   );
 } finally {
   await browser?.close();

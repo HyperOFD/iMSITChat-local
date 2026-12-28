@@ -1,6 +1,7 @@
 import re
 from datetime import datetime
 from typing import Annotated, Literal
+from unicodedata import category
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
@@ -47,10 +48,33 @@ class NewMessage(Input):
         return value.strip()
 
 
+class ProfileUpdate(Input):
+    display_name: str = Field(default="", max_length=64)
+    status: str = Field(default="", max_length=140)
+
+    @field_validator("display_name", "status")
+    @classmethod
+    def single_line(cls, value):
+        if any(category(char) in {"Cc", "Cs", "Zl", "Zp"} for char in value):
+            raise ValueError("Введите одну строку без управляющих символов.")
+        return value.strip()
+
+
+AvatarId = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
+
+
+class AvatarUpdate(BaseModel):
+    user_id: int
+    avatar_id: AvatarId | None
+
+
 class Peer(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     username: str
+    display_name: str = Field(default="", exclude_if=lambda value: not value)
+    status: str = Field(default="", exclude_if=lambda value: not value)
+    avatar_id: AvatarId | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Account(Peer):

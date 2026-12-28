@@ -23,35 +23,54 @@ export function useSession() {
   const changing = useRef(false);
   const validated = useRef(false);
 
-  const identify = useCallback(async (next: User | null) => {
-    clearTimeout(timer.current);
-    probe.current?.abort();
-    probe.current = null;
+  const updateProfile = useCallback((next: User) => {
     const prior = account.current;
-    const changed =
-      next?.id !== prior?.id || next?.username !== prior?.username;
-    if (changed) changeSession();
+    if (prior?.id !== next.id || prior.username !== next.username) return;
     account.current = next;
-    setError("");
-    if (store.current && (changed || next?.role !== prior?.role)) {
-      // Do not mount a different user's workspace until clearing has committed.
-      changing.current = true;
-      setUser(null);
-      setLoading(true);
-      try {
-        await store.current.setAccount(next);
-      } catch {
-        store.current = undefined;
-        setStorageError(true);
-      } finally {
-        changing.current = false;
-      }
-    }
-    validated.current = networkAvailable();
     setUser(next);
-    setConfirmed(!!next && validated.current);
-    setLoading(false);
+    if (
+      prior.display_name !== next.display_name ||
+      prior.avatar_id !== next.avatar_id ||
+      prior.status !== next.status
+    )
+      void store.current?.saveProfile(next).catch(() => setStorageError(true));
   }, []);
+
+  const identify = useCallback(
+    async (next: User | null) => {
+      clearTimeout(timer.current);
+      probe.current?.abort();
+      probe.current = null;
+      const prior = account.current;
+      const changed =
+        next?.id !== prior?.id || next?.username !== prior?.username;
+      if (changed) changeSession();
+      setError("");
+      if (store.current && (changed || next?.role !== prior?.role)) {
+        // Do not mount a different user's workspace until clearing has committed.
+        changing.current = true;
+        setUser(null);
+        setLoading(true);
+        try {
+          await store.current.setAccount(next);
+        } catch {
+          store.current = undefined;
+          setStorageError(true);
+        } finally {
+          changing.current = false;
+        }
+      }
+      validated.current = networkAvailable();
+      if (!changed && next && next.role === prior?.role) updateProfile(next);
+      else {
+        account.current = next;
+        setUser(next);
+      }
+      setConfirmed(!!next && validated.current);
+      setLoading(false);
+    },
+    [updateProfile],
+  );
 
   const logout = useCallback(() => {
     void identify(null);
@@ -174,6 +193,7 @@ export function useSession() {
     store: store.current,
     restore: () => retry.current(),
     identify,
+    updateProfile,
     logout,
   };
 }

@@ -29,17 +29,26 @@ public class ServerSessionTest {
     @Test public void cacheAndTrustStatePrecedeBundledCode() throws IOException {
         ServerSession session = new ServerSession(server, "private-to-android", null);
         String metadata = "<meta name=\"imsit-cache\" content=\"" + session.cacheId + "\">";
-        String index = session.index(HTML);
+        String index = session.index(HTML, "");
         assertTrue(index.contains("<meta name=\"imsit-server\" content=\"pending\">"));
         assertTrue(index.contains(metadata));
         assertTrue(index.indexOf(metadata) < index.indexOf("<script"));
         assertFalse(index.contains(session.key));
         session.setVerified(true);
-        assertTrue(session.index(HTML).contains("<meta name=\"imsit-server\" content=\"ready\">"));
+        assertTrue(session.index(HTML, "").contains("<meta name=\"imsit-server\" content=\"ready\">"));
+    }
+
+    @Test public void onlyKnownThemesArePassedToWebView() throws IOException {
+        ServerSession session = new ServerSession(server, null, null);
+        for (String theme : new String[] {"light", "dark", ""}) {
+            assertTrue(session.index(HTML, theme)
+                    .contains("<meta name=\"imsit-theme\" content=\"" + theme + "\">"));
+        }
+        assertFalse(session.index(HTML, "unknown").contains("unknown"));
     }
 
     @Test(expected = IOException.class) public void neverStartWithoutTrustState() throws IOException {
-        new ServerSession(server, "key", null).index("<html><script></script></html>");
+        new ServerSession(server, "key", null).index("<html><script></script></html>", "");
     }
 
     @Test public void changingHostPortKeyOrModeReplacesSession() {

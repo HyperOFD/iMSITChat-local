@@ -1,6 +1,154 @@
 import { expect, test } from "@playwright/test";
 import { full, ids, message, offline, range, saved, start } from "./mock";
 
+test("Из профиля можно вернуться к черновику, после перезапуска без сети сохраняются статус и тема", async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  const server = await start(page);
+  const text = "После занятий";
+  await page.route("**/api/me/profile", (route) => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().headers()["x-imsit-request"]).toBe("1");
+    expect(route.request().postDataJSON()).toEqual({ status: text });
+    return route.fulfill({
+      json: { id: 1, username: "reader1", role: "user", status: text },
+    });
+  });
+  await page.getByRole("link", { name: /alice/ }).click();
+  const draft = page.getByLabel("Текст сообщения");
+  await draft.fill("Допишу позже");
+  const link = page.getByRole("link", { name: "Профиль", exact: true });
+  await link.click();
+  const profile = page.getByRole("main");
+  await expect(
+    profile.getByRole("link", { name: "Адрес сервера" }),
+  ).toHaveAttribute("href", "imsitchat://server");
+  await page.getByRole("button", { name: "Установить статус" }).click();
+  await page.getByRole("textbox", { name: "Статус" }).fill(text);
+  await page.getByRole("button", { name: "Сохранить" }).click();
+  await expect(profile.getByText(text)).toBeVisible();
+  await profile.getByRole("button", { name: "Включить тёмную тему" }).click();
+  await page.getByRole("button", { name: "Назад", exact: true }).click();
+  await expect(page).toHaveURL(/#\/dialogs\/7$/);
+  await expect(draft).toHaveValue("Допишу позже");
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+
+  server.pending = true;
+  await page.reload();
+  await expect(offline(page)).toBeVisible();
+  server.requests = 0;
+  await link.click();
+  await expect(profile.getByText(text)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Выйти" })).toBeDisabled();
+  await expect(
+    profile.getByRole("button", { name: "Изменить статус", disabled: false }),
+  ).toHaveCount(0);
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+  await profile.getByRole("button", { name: "Включить светлую тему" }).click();
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "light");
+  expect(server.requests).toBe(0);
+});
+
+test("Фото профиля и собеседника доступны без сети и очищаются при удалении", async ({
+  page,
+}) => {
+  const server = await start(page);
+  const account = page.locator(".account");
+  await expect(account.locator(".user-name")).toHaveText("@reader1");
+  await account.click();
+  const picker = page.getByLabel("Выбрать фото профиля");
+  await page.route("**/api/me/avatar", (route) => {
+    expect(route.request().headers()["x-imsit-request"]).toBe("1");
+    server.avatarId = "a".repeat(32);
+    return route.fulfill({
+      json: {
+        id: 1,
+        username: "reader1",
+        role: "user",
+        avatar_id: server.avatarId,
+      },
+    });
+  });
+  // The Android picker can return before the WebView has resumed.
+  await page.evaluate(() => {
+    Object.assign(window, { imsitForeground: false });
+    window.dispatchEvent(new Event("imsit-visibility"));
+  });
+  await expect(offline(page)).toBeVisible();
+  await picker.setInputFiles({
+    name: "avatar.webp",
+    mimeType: "image/webp",
+    buffer: full,
+  });
+  const save = page.getByRole("button", { name: "Сохранить" });
+  await expect(save).toBeDisabled();
+  server.peerAvatarId = "b".repeat(32);
+  await page.evaluate(() => {
+    Object.assign(window, { imsitForeground: true });
+    window.dispatchEvent(new Event("imsit-visibility"));
+  });
+  await save.click();
+  await expect(page.locator(".profile .avatar img")).toHaveJSProperty(
+    "naturalWidth",
+    16,
+  );
+  await page.getByRole("button", { name: "Назад", exact: true }).click();
+  await page.getByRole("link", { name: /alice/ }).click();
+  await expect(page.locator(".message-who .avatar img")).toHaveCount(3);
+  await saved(page, 3, 3);
+  expect(server.avatarRequests).toBe(2);
+  server.pending = true;
+  server.requests = 0;
+  await page.reload();
+  await expect(offline(page)).toBeVisible();
+  await expect(account.locator("img")).toHaveJSProperty("naturalWidth", 16);
+  await expect(page.locator(".chat-head .avatar img")).toHaveJSProperty(
+    "naturalWidth",
+    16,
+  );
+  await account.click();
+  await expect(page.locator(".profile .avatar img")).toHaveJSProperty(
+    "naturalWidth",
+    16,
+  );
+  await expect(page.getByRole("button", { name: "Удалить фото" })).toHaveCount(
+    0,
+  );
+  expect(server.requests).toBe(0);
+  server.avatarId = server.peerAvatarId = undefined;
+  server.pending = false;
+  await page.reload();
+  await expect(page.locator(".profile .avatar")).toHaveText("RE");
+  await saved(page, 3, 1);
+});
+
+test("Пока поверх чата открыт профиль, новое сообщение только доставлено", async ({
+  page,
+}) => {
+  const server = await start(page);
+  const self = server.receipts[0];
+  await page.getByRole("link", { name: /alice/ }).click();
+  await expect.poll(() => self.read_id).toBe(3);
+  for (const opener of [
+    page.getByRole("link", { name: "Профиль", exact: true }),
+    page.getByRole("button", { name: "Профиль собеседника" }),
+  ]) {
+    await opener.click();
+    await expect(
+      page.getByRole("button", { name: /^(Назад|Закрыть)$/ }),
+    ).toBeVisible();
+    const id = ++server.count;
+    server.emit({ type: "message.created", message: message(id) });
+    await expect.poll(() => self.delivered_id).toBe(id);
+    expect(self.read_id).toBe(id - 1);
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event("imsit-back", { cancelable: true })),
+    );
+    await expect.poll(() => self.read_id).toBe(id);
+  }
+});
+
 test("Без сервера доступны ранее не открытый диалог, ранние сообщения и полное фото", async ({
   page,
 }) => {
@@ -66,6 +214,13 @@ test("Пока ключ LAN не подтверждён, доступны тол
   await expect(offline(page)).toBeVisible();
   await page.getByRole("link", { name: /alice/ }).click();
   await expect.poll(() => ids(page)).toEqual([1, 2, 3]);
+  await page.getByRole("button", { name: "Профиль собеседника" }).click();
+  const peer = page.getByRole("dialog", { name: "Профиль собеседника" });
+  await expect(peer).toContainText("На лекции");
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("imsit-back", { cancelable: true })),
+  );
+  await expect(peer).toHaveCount(0);
   expect(server.requests).toBe(0);
   expect(server.sockets).toBe(0);
   await page.evaluate(() => {
@@ -152,9 +307,10 @@ for (const reason of ["Выход", "Отзыв через WS"] as const) {
     async ({ page }) => {
       const server = await start(page);
       await expect.poll(() => server.sockets).toBeGreaterThan(0);
-      if (reason === "Выход")
+      if (reason === "Выход") {
+        await page.getByRole("link", { name: "Профиль" }).click();
         await page.getByRole("button", { name: "Выйти" }).click();
-      else server.revoke();
+      } else server.revoke();
       await expect(
         page.getByRole("button", { name: "Войти", exact: true }),
       ).toBeVisible();

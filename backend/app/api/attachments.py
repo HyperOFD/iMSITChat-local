@@ -3,30 +3,30 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
 from app.core.errors import Problem
-from app.schemas.chat import UploadDraft
+from app.schemas.chat import Input, UploadDraft
 from app.services import attachments, photos
 
-UPLOAD_SCHEMA = {
-    "requestBody": {
-        "required": True,
-        "content": {
-            "multipart/form-data": {
-                "schema": {
-                    "type": "object",
-                    "required": ["file", "client_id"],
-                    "additionalProperties": False,
-                    "properties": {
-                        "file": {"type": "string", "format": "binary"},
-                        **UploadDraft.model_json_schema()["properties"],
-                    },
-                }
-            }
+
+def upload_schema(model: type[Input]):
+    fields = model.model_json_schema()
+    schema = {
+        "type": "object",
+        "required": ["file", *fields.get("required", [])],
+        "additionalProperties": False,
+        "properties": {
+            "file": {"type": "string", "format": "binary"},
+            **fields["properties"],
         },
     }
-}
+    return {
+        "requestBody": {
+            "required": True,
+            "content": {"multipart/form-data": {"schema": schema}},
+        }
+    }
 
 
-async def read_upload(request: Request, *, as_file: bool = False):
+async def read_form(request: Request, model: type[Input]):
     # Reject oversized requests before the form parser can spool any parts to disk.
     length = request.headers.get("content-length", "")
     if not length.isdecimal():
@@ -44,12 +44,24 @@ async def read_upload(request: Request, *, as_file: bool = False):
             # Browser FormData normalizes textarea newlines to CRLF.
             if isinstance(fields.get("caption"), str):
                 fields["caption"] = fields["caption"].replace("\r\n", "\n")
-            draft = UploadDraft.model_validate(fields)
+            draft = model.model_validate(fields)
             data = await file.read(photos.MAX_FILE + 1)
             filename = file.filename or "photo"
     except ValueError as exc:
+        if model is Input:
+            raise Problem(422, "invalid_upload", "Выберите одно фото профиля.") from exc
         raise Problem(
             422, "invalid_upload", "Проверьте вложение и подпись до 4000 символов."
         ) from exc
+    return draft, filename, data
+
+
+async def read_avatar(request: Request):
+    _, _, data = await read_form(request, Input)
+    return await run_in_threadpool(photos.prepare_avatar, data)
+
+
+async def read_upload(request: Request, *, as_file: bool = False):
+    draft, filename, data = await read_form(request, UploadDraft)
     prepare = attachments.prepare_file if as_file else photos.prepare
     return draft, filename, await run_in_threadpool(prepare, data)

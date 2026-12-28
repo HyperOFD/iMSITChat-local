@@ -1,5 +1,7 @@
 import { AlertCircle, ArrowRight, MessagesSquare } from "lucide-react";
-import { ThemePicker } from "./ThemePicker";
+import { Avatar } from "./Avatar";
+import { ThemeToggle } from "./ThemePicker";
+import type { Peer } from "../api/client";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 
 export function focusHeading(node: HTMLHeadingElement | null) {
@@ -43,7 +45,7 @@ export function SiteHeader({
         )}
       </div>
       <div className="head-actions">
-        <ThemePicker />
+        {online === undefined && <ThemeToggle compact />}
         {children}
       </div>
     </header>
@@ -78,12 +80,15 @@ export function IconButton({
     </button>
   );
 }
-export function Avatar({ name }: { name: string }) {
-  const tone = name.charCodeAt(0) % 4;
+export function ProfileIdentity({ peer }: { peer: Peer }) {
   return (
-    <span aria-hidden="true" className={"avatar tone-" + tone}>
-      {name.slice(0, 2).toUpperCase()}
-    </span>
+    <>
+      <Avatar peer={peer} />
+      <div className="profile-detail">
+        <strong dir="auto">{peer.display_name || peer.username}</strong>
+        <small>@{peer.username}</small>
+      </div>
+    </>
   );
 }
 
@@ -107,7 +112,7 @@ export function EmptyChat({
         {offline
           ? "Откройте сохранённый диалог из списка."
           : searching
-            ? "Найдите собеседника по имени в панели слева."
+            ? "Найдите собеседника по логину в панели слева."
             : "Откройте диалог из списка или начните новую переписку."}
       </p>
       {!offline && !searching && (

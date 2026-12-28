@@ -3,6 +3,9 @@ import { androidClient, networkAvailable } from "../platform";
 export interface Peer {
   id: number;
   username: string;
+  avatar_id?: string;
+  display_name?: string;
+  status?: string;
 }
 export interface User extends Peer {
   role: "user" | "admin";
@@ -95,7 +98,14 @@ async function request<T>(
   init.signal?.addEventListener("abort", cancel, { once: true });
   const timer =
     (!init.method && androidClient) || init.signal
-      ? setTimeout(cancel, path.startsWith("/attachments/") ? 30000 : 12000)
+      ? setTimeout(
+          cancel,
+          init.body instanceof FormData
+            ? 120000
+            : path.startsWith("/attachments/")
+              ? 30000
+              : 12000,
+        )
       : undefined;
   try {
     const response = await fetch("/api" + path, {
@@ -165,17 +175,31 @@ export function api<T>(
   );
 }
 
-export function fetchPhoto(id: number, signal: AbortSignal) {
-  return request(
-    "/attachments/" + id,
-    { cache: "no-store", signal },
-    async (response) => {
-      const blob = await response.blob();
-      if (!blob.size || !blob.type.startsWith("image/"))
-        throw new ApiError(422, "Не удалось открыть фотографию.");
-      return blob;
-    },
+export function uploadAvatar(file: File, signal: AbortSignal) {
+  const body = new FormData();
+  body.set("file", file);
+  return request<User>(
+    "/me/avatar",
+    { method: "POST", headers: { "X-Imsit-Request": "1" }, body, signal },
+    (response) => response.json(),
   );
+}
+
+export function fetchPhoto(id: number, signal: AbortSignal) {
+  return fetchImage("/attachments/" + id, signal);
+}
+
+export function fetchAvatar(id: string, signal: AbortSignal) {
+  return fetchImage("/avatars/" + encodeURIComponent(id), signal);
+}
+
+function fetchImage(path: string, signal: AbortSignal) {
+  return request(path, { cache: "no-store", signal }, async (response) => {
+    const blob = await response.blob();
+    if (!blob.size || !blob.type.startsWith("image/"))
+      throw new ApiError(422, "Не удалось открыть фотографию.");
+    return blob;
+  });
 }
 export const explain = (reason: unknown) =>
   reason instanceof Error ? reason.message : "Не удалось выполнить запрос.";

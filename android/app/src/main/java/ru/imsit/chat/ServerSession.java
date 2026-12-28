@@ -38,10 +38,11 @@ final class ServerSession {
     }
 
     // В HTML попадают только фиксированные значения и локальный UUID.
-    String index(String html) throws IOException {
+    String index(String html, String theme) throws IOException {
         if (!html.contains("<head>")) throw new IOException("Отсутствует head в index.html");
+        if (!"light".equals(theme) && !"dark".equals(theme)) theme = "";
         return html.replace("<head>", "<head><meta name=\"imsit-server\" content=\""
                 + (ready ? "ready" : "pending") + "\"><meta name=\"imsit-cache\" content=\""
-                + cacheId + "\">");
+                + cacheId + "\"><meta name=\"imsit-theme\" content=\"" + theme + "\">");
     }
 }

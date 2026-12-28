@@ -99,6 +99,22 @@ export class Store {
     return committed(tx);
   }
 
+  // Editing the current account must not invalidate the archive or outbox.
+  async saveProfile(user: User) {
+    const tx = this.db.transaction(["state", "photos"], "readwrite");
+    const state = tx.objectStore("state");
+    const request = state.get(profile);
+    request.onsuccess = () => {
+      const owner = request.result as User | undefined;
+      if (owner?.id === user.id && owner.username === user.username) {
+        if (owner.avatar_id && !user.avatar_id)
+          tx.objectStore("photos").delete("avatar:" + user.id);
+        state.put(user, profile);
+      }
+    };
+    return committed(tx);
+  }
+
   dialogs(): Promise<Dialog[]> {
     return result(this.read("dialogs").getAll());
   }
@@ -217,6 +233,8 @@ export class Store {
       if (d.last_message) this.putMessages(tx, [d.last_message]);
       const old = dialogs.get(d.id);
       old.onsuccess = () => {
+        if (old.result?.peer.avatar_id && !d.peer.avatar_id)
+          tx.objectStore("photos").delete("avatar:" + d.peer.id);
         const last = old.result?.last_message;
         dialogs.put(
           {
@@ -281,6 +299,20 @@ export class Store {
 
   photo(id: number): Promise<Blob | undefined> {
     return result(this.read("photos").get(id));
+  }
+
+  // Attachment IDs are numeric. Keep just the latest avatar per user.
+  async avatar(uid: number, id: string) {
+    const row = await result<{ id: string; blob: Blob } | undefined>(
+      this.read("photos").get("avatar:" + uid),
+    );
+    return row?.id === id ? row.blob : undefined;
+  }
+
+  saveAvatar(uid: number, id: string, blob: Blob) {
+    const tx = this.db.transaction("photos", "readwrite");
+    tx.objectStore("photos").put({ id, blob }, "avatar:" + uid);
+    return committed(tx);
   }
 
   async pendingPhotos() {

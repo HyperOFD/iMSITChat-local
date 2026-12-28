@@ -1,7 +1,8 @@
+import { Avatar } from "../components/Avatar";
 import { useEffect, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { api, explain, type User } from "../api/client";
-import { Avatar, ErrorBox, focusHeading } from "../components/UI";
+import { ErrorBox, focusHeading } from "../components/UI";
 export function Admin() {
   const [users, setUsers] = useState<User[]>([]),
     [error, setError] = useState(""),
@@ -38,7 +39,7 @@ export function Admin() {
       <ul>
         {users.map((u) => (
           <li key={u.id}>
-            <Avatar name={u.username} />
+            <Avatar peer={u} />
             <strong>{u.username}</strong>
             <span className={u.role === "admin" ? "role role-admin" : "role"}>
               {u.role === "admin" ? "Администратор" : "Пользователь"}

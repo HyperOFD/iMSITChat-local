@@ -1,6 +1,7 @@
 import {
   test,
   expect,
+  type Locator,
   type Page,
   type JSHandle,
   type WebSocketRoute,
@@ -34,7 +35,11 @@ test("Два браузера, доставка, мобильная навига
     await signup(b, nameB);
     await expect(a.locator(".account .avatar")).toHaveText("AL");
     await expect(b.locator(".account .avatar")).toHaveText("BO");
-    await expect(b.locator(".account .user-name")).toHaveText("@" + nameB);
+    await expect(
+      b
+        .getByRole("link", { name: "Профиль" })
+        .getByText("@" + nameB, { exact: true }),
+    ).toBeVisible();
     await a.getByRole("button", { name: "Новый диалог" }).click();
     await a.getByLabel("Поиск собеседника").fill(nameB);
     await a.getByRole("button", { name: nameB, exact: true }).click();
@@ -84,6 +89,7 @@ test("Два браузера, доставка, мобильная навига
     ).toBeTruthy();
     await b.getByLabel("Назад к списку").click();
     await expect(b.getByRole("heading", { name: "Диалоги" })).toBeVisible();
+    await b.getByRole("link", { name: "Профиль" }).click();
     await b.getByRole("button", { name: "Выйти" }).click();
     await expect(
       b.getByRole("heading", { name: "Вход в аккаунт" }),
@@ -91,6 +97,192 @@ test("Два браузера, доставка, мобильная навига
   } finally {
     await alice.close();
     await bob.close();
+  }
+});
+
+test("Статус виден в поиске, а открытая переписка даёт актуальный профиль собеседника", async ({
+  browser,
+  page,
+}) => {
+  const phone = { width: 360, height: 740 };
+  await page.setViewportSize(phone);
+  const reader = await browser.newPage({ viewport: phone });
+  const suffix = Date.now().toString(36);
+  const login = "profile_" + suffix;
+  const initial = "На занятиях";
+  const changed = "В отпуске " + "🌿".repeat(130);
+  const action = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  try {
+    await signup(page, login);
+    await signup(reader, "peer_" + suffix);
+    const header = page.getByRole("banner");
+    await expect(header.locator("a, button, select")).toHaveCount(1);
+    await header.getByRole("link", { name: "Профиль" }).click();
+    await expect(page).toHaveURL(/#\/profile$/);
+    await expect(page.getByRole("heading", { name: "Профиль" })).toBeFocused();
+    const profile = page.getByRole("main");
+    await expect(profile.getByText("@" + login, { exact: true })).toBeVisible();
+    await expect(
+      profile.getByRole("link", { name: "Пользователи" }),
+    ).toHaveCount(0);
+    await expect(
+      profile.getByRole("link", { name: "Адрес сервера" }),
+    ).toHaveCount(0);
+    await action("Изменить имя").click();
+    await page.getByRole("textbox", { name: "Имя" }).fill("Алексей");
+    await action("Сохранить").click();
+    await expect(profile.getByText("Алексей")).toBeVisible();
+    await action("Установить статус").click();
+    const status = page.getByRole("textbox", { name: "Статус" });
+    await status.fill(initial);
+    await action("Сохранить").click();
+    await expect(profile.getByText(initial)).toBeVisible();
+    await page.reload();
+    await expect(profile.getByText(initial)).toBeVisible();
+    await expect(profile.getByText("Алексей")).toBeVisible();
+
+    await reader.getByRole("button", { name: "Новый диалог" }).click();
+    await reader.getByLabel("Поиск собеседника").fill(login);
+    const result = reader.getByRole("button").filter({ hasText: login });
+    await expect(result).toContainText(initial);
+    await result.click();
+    const open = reader.getByRole("button", { name: "Профиль собеседника" });
+    const card = reader.getByRole("dialog", { name: "Профиль собеседника" });
+    await open.click();
+    await expect(card).toContainText(initial);
+    await expect(card).toContainText("Алексей");
+    await reader.keyboard.press("Escape");
+    await expect(open).toBeFocused();
+
+    await action("Изменить статус").click();
+    await expect(status).toHaveValue(initial);
+    await status.fill(changed);
+    await action("Отмена").click();
+    await expect(profile.getByText(initial)).toBeVisible();
+    await action("Изменить статус").click();
+    await status.fill(changed);
+    await action("Сохранить").click();
+    await expect(profile).toContainText(changed);
+    await open.click();
+    await expect(card).toContainText(changed);
+    for (const panel of [profile, card]) {
+      expect(
+        await panel.evaluate((el) => el.scrollWidth <= el.clientWidth),
+      ).toBe(true);
+    }
+    await reader.keyboard.press("Escape");
+    await expect(card).toHaveCount(0);
+
+    await action("Изменить статус").click();
+    await action("Удалить статус").click();
+    await expect(action("Установить статус")).toBeVisible();
+    await open.click();
+    await expect(card).toContainText("Алексей");
+    await expect(card).toContainText("Статус не задан");
+  } finally {
+    await reader.close();
+  }
+});
+
+test("Фото профиля сохраняется, меняется у собеседника и после удаления уступает место инициалам", async ({
+  browser,
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  const reader = await browser.newPage();
+  const suffix = Date.now().toString(36);
+  const login = "avatar_" + suffix;
+  const account = page.getByRole("link", { name: "Профиль", exact: true });
+  const profile = page.getByRole("main");
+  const action = (name: string) =>
+    profile.getByRole("button", { name, exact: true });
+
+  async function choose(label: string, color: string) {
+    const png = await page.evaluate((fill) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 128;
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = fill;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL().split(",")[1];
+    }, color);
+    const chooser = page.waitForEvent("filechooser");
+    await action(label).click();
+    await (
+      await chooser
+    ).setFiles({
+      name: "avatar.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(png, "base64"),
+    });
+  }
+
+  // Проверяем само изображение после сжатия, в том числе при замене одноимённого файла.
+  async function expectPhoto(container: Locator, color: string) {
+    const image = container.locator('.avatar img[alt=""]');
+    await expect(image).toBeVisible();
+    await expect
+      .poll(() =>
+        image.evaluate((img: HTMLImageElement) => {
+          if (!img.complete || !img.naturalWidth) return;
+          const ctx = document.createElement("canvas").getContext("2d")!;
+          ctx.drawImage(img, 0, 0, 1, 1);
+          const [red, , blue] = ctx.getImageData(0, 0, 1, 1).data;
+          if (red > 200 && blue < 50) return "red";
+          if (blue > 200 && red < 50) return "blue";
+        }),
+      )
+      .toBe(color);
+  }
+
+  try {
+    await signup(page, login);
+    await signup(reader, "viewer_" + suffix);
+    await account.click();
+    await choose("Загрузить фото", "red");
+    await action("Сохранить").click();
+    await expect(action("Изменить фото")).toBeVisible();
+    await page.reload();
+    await expectPhoto(profile, "red");
+    await action("Назад").click();
+    await expectPhoto(account, "red");
+    await expect(account.getByText("@" + login, { exact: true })).toBeVisible();
+
+    await reader.getByRole("button", { name: "Новый диалог" }).click();
+    await reader.getByLabel("Поиск собеседника").fill(login);
+    await reader.getByRole("button", { name: login, exact: true }).click();
+    const open = reader.getByRole("button", { name: "Профиль собеседника" });
+    const card = reader.getByRole("dialog", { name: "Профиль собеседника" });
+    await open.click();
+    await expectPhoto(card, "red");
+    await reader.keyboard.press("Escape");
+
+    await account.click();
+    await choose("Изменить фото", "blue");
+    await action("Отмена").click();
+    await expectPhoto(profile, "red");
+    await choose("Изменить фото", "blue");
+    await action("Сохранить").click();
+    await expect(action("Изменить фото")).toBeVisible();
+    await expectPhoto(profile, "blue");
+    await open.click();
+    await expectPhoto(card, "blue");
+    await reader.keyboard.press("Escape");
+
+    await action("Удалить фото").click();
+    await action("Отмена").click();
+    await expectPhoto(profile, "blue");
+    await action("Удалить фото").click();
+    await action("Удалить").click();
+    await expect(action("Загрузить фото")).toBeVisible();
+    await expect(profile.locator(".avatar")).toHaveText("AV");
+    await reader.reload();
+    await open.click();
+    await expect(card.locator(".avatar")).toHaveText("AV");
+    await expect(card.locator(".avatar img")).toHaveCount(0);
+  } finally {
+    await reader.close();
   }
 });
 
@@ -159,6 +351,8 @@ test("Галочки в чате и списке отражают доставк
 });
 
 test("Ошибки входа и защищённый маршрут", async ({ page }) => {
+  await page.goto("/#/profile");
+  await expect(page).toHaveURL(/#\/login$/);
   await page.goto("/#/admin");
   await expect(page).toHaveURL(/#\/login$/);
   await page.getByRole("button", { name: "Войти", exact: true }).click();
@@ -169,6 +363,22 @@ test("Ошибки входа и защищённый маршрут", async ({ 
   await page.getByLabel("Пароль", { exact: true }).fill("not a real password");
   await page.getByRole("button", { name: "Войти", exact: true }).click();
   await expect(page.getByRole("alert")).toHaveText(/Неверное имя/);
+});
+
+test("Администратор открывает каталог из профиля", async ({ page }) => {
+  const admin = { id: 1, username: "test_admin", role: "admin" };
+  await page.route("**/api/me", (r) => r.fulfill({ json: admin }));
+  await page.route("**/api/dialogs", (r) => r.fulfill({ json: [] }));
+  await page.route("**/api/admin/users?*", (r) => r.fulfill({ json: [admin] }));
+  await page.routeWebSocket("**/api/events", () => {});
+  await page.goto("/#/dialogs");
+  await page.getByRole("link", { name: "Профиль" }).click();
+  await page.getByRole("link", { name: "Пользователи" }).click();
+  await expect(page).toHaveURL(/#\/admin$/);
+  await expect(
+    page.getByRole("heading", { name: "Пользователи" }),
+  ).toBeVisible();
+  await expect(page.getByRole("listitem")).toContainText(admin.username);
 });
 
 test("При чтении ранних сообщений новое остаётся доставленным до прокрутки к нему", async ({

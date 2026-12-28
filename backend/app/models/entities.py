@@ -6,6 +6,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     UniqueConstraint,
     func,
@@ -23,9 +24,17 @@ class User(Base):
     __table_args__ = (
         CheckConstraint("username ~ '^[a-z0-9_]{3,32}$'", name="valid_username"),
         CheckConstraint("role IN ('user', 'admin')", name="valid_role"),
+        UniqueConstraint("avatar_id", name="unique_avatar_id"),
+        CheckConstraint("(avatar_id IS NULL) = (avatar_webp IS NULL)", name="avatar_complete"),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(String(32), unique=True)
+    display_name: Mapped[str] = mapped_column(String(64), server_default="")
+    status: Mapped[str] = mapped_column(String(140), server_default="")
+    avatar_id: Mapped[str | None] = mapped_column(String(32))
+    avatar_webp: Mapped[bytes | None] = mapped_column(
+        LargeBinary, deferred=True, deferred_raiseload=True
+    )
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     password_hash: Mapped[str] = mapped_column(String(255))
     role: Mapped[str] = mapped_column(String(5), server_default=text("'user'"))

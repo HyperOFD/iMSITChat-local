@@ -53,6 +53,54 @@ def test_registration_session_logout(client):
     assert client.get("/api/me", headers={"cookie": f"imsit_session={token}"}).status_code == 401
 
 
+def test_public_profile_and_partial_updates(client):
+    owner, auth = create(client)
+    other, reader = create(client)
+    dialog(client, reader, owner)
+    path = "/api/me/profile"
+    card = f"/api/users/{owner['id']}"
+    public = {"id": owner["id"], "username": owner["username"]}
+
+    updated = client.post(
+        path, headers=auth, json={"display_name": " Ира ", "status": " На связи "}
+    )
+    assert updated.status_code == 200
+    expected = {**public, "display_name": "Ира", "status": "На связи"}
+    assert updated.json() == {**expected, "role": owner["role"]}
+    assert client.get("/api/me", headers=auth).json() == updated.json()
+    assert client.get("/api/users?q=" + owner["username"], headers=reader).json() == [expected]
+    assert client.get(card, headers=reader).json() == expected
+
+    client.post(path, headers=auth, json={"status": "Занята"})
+    assert client.get("/api/dialogs", headers=reader).json()[0]["peer"] == {
+        **expected,
+        "status": "Занята",
+    }
+    client.post(path, headers=auth, json={"status": ""})
+    assert client.get(card, headers=reader).json() == {**public, "display_name": "Ира"}
+    assert client.post(path, headers=auth, json={"display_name": " "}).json() == owner
+    assert client.get(card, headers=reader).json() == public
+    assert client.get("/api/me", headers=reader).json() == other
+
+
+def test_profile_requires_session_and_rejects_identity_changes(client):
+    owner, auth = create(client)
+    path = "/api/me/profile"
+    assert client.get(f"/api/users/{owner['id']}").status_code == 401
+    assert client.post(path, json={"status": "текст"}).status_code == 401
+    assert client.get("/api/users/2147483647", headers=auth).status_code == 404
+    for data in [
+        {},
+        {"status": "текст", "id": owner["id"] + 1},
+        {"display_name": "Имя", "username": name()},
+        {"role": "admin"},
+        {"status": "я" * 141},
+    ]:
+        response = client.post(path, headers=auth, json=data)
+        assert response.status_code == 422 and response.json()["error"]["code"] == "validation"
+    assert client.get("/api/me", headers=auth).json() == owner
+
+
 def test_emulator_login_and_websocket(client):
     origin = "http://10.0.2.2:8080"
     client.base_url = origin
@@ -770,6 +818,89 @@ def photo_upload():
     blob = BytesIO()
     Image.new("RGB", (960, 540), "#496b70").save(blob, "PNG")
     return {"file": ("sample.png", blob.getvalue(), "image/png")}
+
+
+def test_avatar_lifecycle_and_notifications(client):
+    from io import BytesIO
+    from PIL import Image
+
+    owner, auth = create(client)
+    peer, reader = create(client)
+    _, unknown = create(client)
+    dialog(client, auth, peer)
+    path = "/api/me/avatar"
+    previous = None
+    with client.websocket_connect("/api/events", headers=auth) as mine:
+        assert mine.receive_json()["type"] == "heartbeat"
+        with (
+            client.websocket_connect("/api/events", headers=reader) as theirs,
+            client.websocket_connect("/api/events", headers=unknown) as stranger,
+        ):
+            assert theirs.receive_json()["type"] == stranger.receive_json()["type"] == "heartbeat"
+            assert mine.receive_json()["type"] == "activity.snapshot"
+            for operation in ["create", "replace", "delete"]:
+                if operation == "delete":
+                    response = client.post(path + "/delete", json={}, headers=auth)
+                    avatar_id = None
+                    assert response.json() == owner
+                else:
+                    response = client.post(path, files=photo_upload(), headers=auth)
+                    avatar_id = response.json()["avatar_id"]
+                    assert len(avatar_id) == 32 and int(avatar_id, 16) > 0
+                    assert response.json() == {**owner, "avatar_id": avatar_id}
+                    url = "/api/avatars/" + avatar_id
+                    assert client.get(url).status_code == 401
+                    image = client.get(url, headers=reader)
+                    assert image.headers["cache-control"] == "no-store"
+                    assert image.headers["content-type"] == "image/webp"
+                    with Image.open(BytesIO(image.content)) as photo:
+                        assert photo.size == (256, 256)
+                assert response.status_code == 200
+                assert client.get("/api/me", headers=auth).json() == response.json()
+                assert (
+                    client.get("/api/dialogs", headers=reader).json()[0]["peer"].get("avatar_id")
+                    == avatar_id
+                )
+                if previous:
+                    assert client.get("/api/avatars/" + previous, headers=reader).status_code == 404
+                previous = avatar_id
+                for socket in (mine, theirs):
+                    assert socket.receive_json() == {
+                        "type": "avatar.updated",
+                        "user_id": owner["id"],
+                        "avatar_id": avatar_id,
+                    }
+            assert client.post("/api/logout", headers=unknown).status_code == 204
+            with pytest.raises(WebSocketDisconnect) as exc:
+                stranger.receive_json()
+            assert exc.value.code == 4401
+
+
+def test_avatar_validation_and_failed_commits(client, monkeypatch):
+    from unittest.mock import AsyncMock
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    owner, auth = create(client)
+    path = "/api/me/avatar"
+    publish = AsyncMock(side_effect=OSError())
+    monkeypatch.setattr(client.app.state.hub, "publish", publish)
+    assert client.post(path, files=photo_upload()).status_code == 401
+    assert client.post(path + "/delete", json={}).status_code == 401
+    assert client.post(path + "/delete", headers=auth, json={"id": 2}).status_code == 422
+    invalid = {"file": ("bad.png", b"invalid", "image/png")}
+    assert client.post(path, files=invalid, headers=auth).status_code == 422
+    extra = client.post(path, files=photo_upload(), data={"user_id": "2"}, headers=auth)
+    assert extra.status_code == 422
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncSession, "commit", AsyncMock(side_effect=SQLAlchemyError()))
+        assert client.post(path, files=photo_upload(), headers=auth).status_code == 500
+    assert client.get("/api/me", headers=auth).json() == owner
+    publish.assert_not_awaited()
+    saved = client.post(path, files=photo_upload(), headers=auth)
+    assert saved.status_code == 200
+    publish.assert_awaited_once()
+    assert client.get("/api/me", headers=auth).json() == saved.json()
+    assert client.post(path + "/delete", json={}, headers=auth).json() == owner
 
 
 def test_photo_receipt_commit_and_notification_failures(client, tmp_path, monkeypatch):

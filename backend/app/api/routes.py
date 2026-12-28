@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+from contextlib import asynccontextmanager
 from typing import Annotated
 from anyio import CancelScope
 from pydantic import ValidationError
@@ -27,21 +28,25 @@ from app.core.db import DB, Sessions
 from app.core.errors import Problem
 from app.core.http import lan_origin, origin_allowed
 from fastapi.responses import FileResponse, PlainTextResponse
-from app.api.attachments import UPLOAD_SCHEMA, read_upload
+from app.api.attachments import read_avatar, read_upload, upload_schema
 from app.core.security import token_digest
 from app.realtime.hub import Client
 from app.schemas.chat import (
     Account,
+    AvatarUpdate,
     Credentials,
     DialogView,
     History,
+    Input,
     NewDialog,
     NewMessage,
     Peer,
+    ProfileUpdate,
     Receipt,
     ReceiptUpdate,
     SavedMessage,
     TypingSignal,
+    UploadDraft,
 )
 from app.services import accounts, dialogs, attachments, health as health_service
 
@@ -114,6 +119,49 @@ async def me(user: Me):
     return user
 
 
+@router.post("/me/profile", response_model=Account)
+async def update_profile(data: ProfileUpdate, db: DB, me: Me):
+    return await accounts.update_profile(db, me.id, data)
+
+
+@router.post("/me/avatar", response_model=Account, openapi_extra=upload_schema(Input))
+async def upload_avatar(request: Request, db: DB, me: Me):
+    async with upload_slot(request, db, me):
+        image = await read_avatar(request)
+        # A session may have been revoked during image processing.
+        owner = await accounts.authenticate(db, digest(request))
+        updated = await accounts.set_avatar(db, owner.id, image)
+    await publish(request, None, AvatarUpdate(user_id=updated.id, avatar_id=updated.avatar_id))
+    return updated
+
+
+@router.post("/me/avatar/delete", response_model=Account)
+async def delete_avatar(data: Input, request: Request, db: DB, me: Me):
+    if me.avatar_id is None:
+        return me
+    updated = await accounts.set_avatar(db, me.id, None)
+    await publish(request, None, AvatarUpdate(user_id=updated.id, avatar_id=None))
+    return updated
+
+
+@router.get(
+    "/avatars/{avatar_id}",
+    response_class=Response,
+    responses={
+        200: {"content": {"image/webp": {"schema": {"type": "string", "format": "binary"}}}}
+    },
+)
+async def avatar(avatar_id: Annotated[str, Path(pattern=r"^[a-f0-9]{32}$")], db: DB, me: Me):
+    return Response(
+        await accounts.avatar(db, avatar_id),
+        media_type="image/webp",
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cross-Origin-Resource-Policy": "same-origin",
+        },
+    )
+
+
 @router.get("/users", response_model=list[Peer])
 async def users(
     db: DB,
@@ -121,6 +169,11 @@ async def users(
     q: Annotated[str, Query(min_length=1, max_length=32, pattern=r"^[A-Za-z0-9_]+$")],
 ):
     return await accounts.search(db, me.id, q)
+
+
+@router.get("/users/{uid}", response_model=Peer)
+async def profile(uid: ResourceID, db: DB, me: Me):
+    return await accounts.profile(db, uid)
 
 
 @router.get("/admin/users", response_model=list[Account])
@@ -167,7 +220,7 @@ message_options = {
         409: {"description": "Ключ операции уже использован для другого сообщения"},
     },
 }
-upload_options = {**message_options, "openapi_extra": UPLOAD_SCHEMA}
+upload_options = {**message_options, "openapi_extra": upload_schema(UploadDraft)}
 
 
 @router.post("/dialogs/{did}/messages", **message_options)
@@ -188,18 +241,25 @@ async def upload_file(did: ResourceID, request: Request, response: Response, db:
     return await upload(did, request, response, db, me, as_file=True)
 
 
-async def upload(did, request, response, db, me, *, as_file):
+@asynccontextmanager
+async def upload_slot(request, db, me, did=None):
     state = request.app.state
     if not state.limits.allow(("upload", me.id), 20):
         raise Problem(429, "rate_limit", "Слишком много вложений. Подождите минуту.")
-    await dialogs.accessible(db, did, me.id)
+    if did is not None:
+        await dialogs.accessible(db, did, me.id)
     await db.rollback()  # Release the DB connection before decoding.
     if state.upload_slots.locked():
         raise Problem(503, "media_busy", "Сервер обрабатывает вложения. Попробуйте чуть позже.")
     async with state.upload_slots:
+        yield
+
+
+async def upload(did, request, response, db, me, *, as_file):
+    async with upload_slot(request, db, me, did):
         draft, filename, data = await read_upload(request, as_file=as_file)
         dialog, message, created = await attachments.save(
-            db, digest(request), did, draft, filename, data, state.media_dir
+            db, digest(request), did, draft, filename, data, request.app.state.media_dir
         )
     return await message_response(request, response, dialog, message, created)
 
@@ -252,12 +312,11 @@ async def publish(request, dialog, payload):
         await request.app.state.hub.publish(dialog, payload)
     except Exception as exc:
         # The transaction is committed. A failed notification is recoverable through REST.
+        kind = {Receipt: "receipt", AvatarUpdate: "avatar"}.get(type(payload), "message")
         logger.error(
             json.dumps(
                 {
-                    "event": "receipt_publish_failed"
-                    if isinstance(payload, Receipt)
-                    else "message_publish_failed",
+                    "event": f"{kind}_publish_failed",
                     "request_id": request.state.request_id,
                     "kind": type(exc).__name__,
                 }

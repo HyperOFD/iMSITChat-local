@@ -18,6 +18,15 @@ import { IconButton } from "../components/UI";
 import { androidClient } from "../platform";
 
 export const photoFormats = ["image/jpeg", "image/png", "image/webp"];
+
+export function attachmentError(file: File, kind: UploadKind) {
+  if (!file.size) return "Выберите непустой файл.";
+  if (kind === "photo" && !photoFormats.includes(file.type))
+    return "Выберите фотографию JPEG, PNG или WebP.";
+  if (file.size > 15 * 1024 * 1024)
+    return "Вложение должно быть не больше 15 МБ.";
+  return "";
+}
 export type ViewablePhoto = Photo | { file: File; caption: string };
 
 export interface Draft {

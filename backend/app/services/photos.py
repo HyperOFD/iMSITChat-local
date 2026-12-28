@@ -1,5 +1,6 @@
-"""Private photo storage. Only re-encoded pixels reach the media volume."""
+"""Validate, orient and re-encode uploaded photos without retaining metadata."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
@@ -27,7 +28,8 @@ def webp(image):
     return result.getvalue()
 
 
-def prepare(source: bytes) -> Photo:
+@contextmanager
+def decoded(source: bytes):
     if len(source) > MAX_FILE:
         raise Problem(413, "too_large", "Фото должно быть не больше 15 МБ.")
     try:
@@ -40,11 +42,21 @@ def prepare(source: bytes) -> Photo:
                 raise Problem(422, "invalid_photo", "Выберите фотографию без анимации.")
             image.thumbnail((2560, 2560), Image.Resampling.LANCZOS)
             ImageOps.exif_transpose(image, in_place=True)
-            pixels = image.convert("RGBA" if image.has_transparency_data else "RGB")
-            pixels.info.clear()
-            width, height = pixels.size
-            main = webp(pixels)
-            pixels.thumbnail((480, 480), Image.Resampling.LANCZOS)
-            return Photo(main, webp(pixels), width, height, sha256(source).hexdigest())
+            with image.convert("RGBA" if image.has_transparency_data else "RGB") as pixels:
+                pixels.info.clear()
+                yield pixels
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
         raise Problem(422, "invalid_photo", "Выберите исправное фото JPEG, PNG или WebP.") from exc
+
+
+def prepare(source: bytes) -> Photo:
+    with decoded(source) as pixels:
+        width, height = pixels.size
+        main = webp(pixels)
+        pixels.thumbnail((480, 480), Image.Resampling.LANCZOS)
+        return Photo(main, webp(pixels), width, height, sha256(source).hexdigest())
+
+
+def prepare_avatar(source: bytes) -> bytes:
+    with decoded(source) as pixels:
+        return webp(ImageOps.fit(pixels, (256, 256), method=Image.Resampling.LANCZOS))

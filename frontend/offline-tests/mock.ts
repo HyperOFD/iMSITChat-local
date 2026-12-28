@@ -59,6 +59,9 @@ export async function start(page: Page, count = 3, expectSaved = true) {
     sockets: 0,
     revoke: () => {},
     photoRequests: 0,
+    avatarRequests: 0,
+    avatarId: undefined as string | undefined,
+    peerAvatarId: undefined as string | undefined,
     overlap: false,
     waitForHistory: Promise.resolve(),
   };
@@ -127,6 +130,7 @@ export async function start(page: Page, count = 3, expectSaved = true) {
           json: {
             id: server.user,
             username: "reader" + server.user,
+            avatar_id: server.avatarId,
             role: "user",
           },
         });
@@ -137,13 +141,22 @@ export async function start(page: Page, count = 3, expectSaved = true) {
               ? [
                   {
                     id: 7,
-                    peer: { id: 2, username: "alice" },
+                    peer: {
+                      id: 2,
+                      username: "alice",
+                      status: "На лекции",
+                      avatar_id: server.peerAvatarId,
+                    },
                     last_message: lookup(server.count),
                     receipts,
                   },
                 ]
               : [],
         });
+      if (pathname.startsWith("/api/avatars/")) {
+        server.avatarRequests++;
+        return route.fulfill({ contentType: "image/webp", body: full });
+      }
       if (pathname === "/api/dialogs/7/messages") {
         await server.waitForHistory;
         if (server.dropBefore && searchParams.has("before")) {

@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 from app.core.errors import Problem
 from app.core.security import hasher, session_live, utcnow, verify_password, new_token, token_digest
-from app.schemas.chat import Credentials, NewMessage
+from app.schemas.chat import Credentials, NewMessage, ProfileUpdate
 from app.services.accounts import require_admin
 from app.services.dialogs import is_member
 
@@ -65,6 +65,16 @@ def test_invalid_message(body):
 def test_message_preserves_lines_and_limit():
     assert NewMessage(body=" hi\nthere ").body == "hi\nthere"
     assert len(NewMessage(body="я" * 4000).body) == 4000
+
+
+@pytest.mark.parametrize(("field", "limit"), [("display_name", 64), ("status", 140)])
+def test_profile_text(field, limit):
+    for text in ["  ", "  Текст 👩‍💻  ", "я" * limit]:
+        update = ProfileUpdate.model_validate({field: text})
+        assert update.model_dump(exclude_unset=True) == {field: text.strip()}
+    for invalid in [None, 42, "я" * (limit + 1), "x\n", "\t", "\0", "a\u2028b", "\ud800"]:
+        with pytest.raises(ValidationError):
+            ProfileUpdate.model_validate({field: invalid})
 
 
 def test_only_participants():
