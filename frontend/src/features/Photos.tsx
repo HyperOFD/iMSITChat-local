@@ -18,8 +18,10 @@ import { IconButton } from "../components/UI";
 import { androidClient } from "../platform";
 
 export const photoFormats = ["image/jpeg", "image/png", "image/webp"];
+export type ViewablePhoto = Photo | { file: File; caption: string };
 
 export interface Draft {
+  clientId?: string;
   body: string;
   attachment?: { file: File; clientId: string; kind: UploadKind };
   upload?: AbortController;
@@ -83,6 +85,7 @@ export function AttachmentPreview({
   attachment,
   file,
   upload,
+  sending,
   progress = 0,
   onRemove,
 }: Draft & { file: File; onRemove: () => void }) {
@@ -128,7 +131,7 @@ export function AttachmentPreview({
               ? "Убрать файл"
               : "Убрать фотографию"
         }
-        disabled={!!upload && progress >= 100}
+        disabled={!!sending && (!upload || progress >= 100)}
         onClick={upload ? () => upload.abort() : onRemove}
       >
         <X size={18} />
@@ -139,10 +142,15 @@ export function AttachmentPreview({
 
 // A single full-size blob serves both the tile and the viewer offline.
 // Keep object URLs alive only while the matching image is mounted.
-function usePhoto(id: number, thumbnail: boolean) {
+function usePhoto(id: number | File, thumbnail: boolean) {
   const { archive, offline } = useContext(Mobile);
   const [cached, setCached] = useState<string | null>();
   useEffect(() => {
+    if (id instanceof File) {
+      const url = URL.createObjectURL(id);
+      setCached(url);
+      return () => URL.revokeObjectURL(url);
+    }
     if (!archive) return;
     let live = true;
     let url: string | undefined;
@@ -163,13 +171,19 @@ function usePhoto(id: number, thumbnail: boolean) {
       if (url) URL.revokeObjectURL(url);
     };
   }, [archive, id, offline, thumbnail]);
-  if (archive && cached !== null) return cached;
+  if (id instanceof File || (archive && cached !== null)) return cached;
   if (offline) return null;
   return attachmentUrl(id) + (thumbnail ? "?thumbnail=true" : "");
 }
 
-export function PhotoTile({ photo, open }: { photo: Photo; open: () => void }) {
-  const src = usePhoto(photo.id, true);
+export function PhotoTile({
+  photo,
+  open,
+}: {
+  photo: ViewablePhoto;
+  open: () => void;
+}) {
+  const src = usePhoto("file" in photo ? photo.file : photo.id, true);
   const [broken, setBroken] = useState("");
   return (
     <button
@@ -177,9 +191,10 @@ export function PhotoTile({ photo, open }: { photo: Photo; open: () => void }) {
       className="photo-tile"
       aria-label="Открыть фотографию"
       style={{
-        aspectRatio: String(
-          Math.max(0.75, Math.min(2, photo.width / photo.height)),
-        ),
+        aspectRatio:
+          "file" in photo
+            ? "4 / 3"
+            : String(Math.max(0.75, Math.min(2, photo.width / photo.height))),
       }}
       onClick={open}
     >
@@ -198,11 +213,11 @@ export function PhotoViewer({
   photo,
   onClose,
 }: {
-  photo: Photo;
+  photo: ViewablePhoto;
   onClose: () => void;
 }) {
   const { offline } = useContext(Mobile);
-  const src = usePhoto(photo.id, false);
+  const src = usePhoto("file" in photo ? photo.file : photo.id, false);
   const { ref, close } = useModal();
   const image = useRef<HTMLImageElement>(null);
   const from = useRef<DOMRect | null>(null);
@@ -252,12 +267,14 @@ export function PhotoViewer({
     >
       <div className="photo-tools">
         <span>
-          {photo.width} × {photo.height}
+          {"file" in photo
+            ? "Фотография в очереди"
+            : photo.width + " × " + photo.height}
         </span>
         <IconButton label={label} disabled={!loaded} onClick={toggleZoom}>
           {zoom ? <ZoomOut /> : <ZoomIn />}
         </IconButton>
-        {!offline && (
+        {!offline && "id" in photo && (
           <a
             className="icon-btn"
             title="Скачать фотографию"

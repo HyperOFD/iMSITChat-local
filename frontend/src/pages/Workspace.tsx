@@ -1,3 +1,6 @@
+import { useOutbox } from "../offline/useOutbox";
+import { useReceipts } from "../features/useReceipts";
+import { Delivery } from "../features/Delivery";
 import { Archive, Mobile } from "../offline/archive";
 import type { Store } from "../offline/store";
 import { androidClient } from "../platform";
@@ -23,6 +26,7 @@ import {
   clock,
   explain,
   previewText,
+  mergeReceipts,
   type Dialog,
   type Message,
   type User,
@@ -97,6 +101,22 @@ export function Workspace({
       return next;
     });
   }
+  const receipts = useReceipts(user.id, dialogs, setDialogs, confirmed, store);
+  useLayoutEffect(() => {
+    if (!archive) return;
+    archive.onPage = (items) => {
+      for (let i = items.length - 1; i >= 0; i--) {
+        const m = items[i];
+        if (m.sender_id !== user.id) {
+          receipts.report(m.dialog_id, m.id);
+          break;
+        }
+      }
+    };
+    return () => {
+      archive.onPage = undefined;
+    };
+  }, [archive, user.id, receipts.report]);
   const rows = useRef(dialogs);
   rows.current = dialogs;
   // Render the saved list even if /me or the LAN identity check is pending.
@@ -128,10 +148,15 @@ export function Workspace({
         list
           .map((d) => {
             const prior = old.find((p) => p.id === d.id);
-            return prior &&
-              (prior.last_message?.id ?? 0) > (d.last_message?.id ?? 0)
-              ? prior
-              : d;
+            return {
+              ...d,
+              receipts: mergeReceipts(prior?.receipts, d.receipts),
+              last_message:
+                prior &&
+                (prior.last_message?.id ?? 0) > (d.last_message?.id ?? 0)
+                  ? prior.last_message
+                  : d.last_message,
+            };
           })
           .sort(byLatest),
       );
@@ -155,8 +180,10 @@ export function Workspace({
       fetchId.current++;
     };
   }, [refresh, offline]);
-  const onMessage = (m: Message) => {
-    archive?.receive(m);
+  const onMessage = (m: Message, stored = false) => {
+    if (!stored) archive?.receive(m);
+    else if (!offline && m.attachments?.length) archive?.prefetch(m);
+    if (m.sender_id !== user.id) receipts.report(m.dialog_id, m.id);
     listener.current?.(m);
     if (!rows.current.some((d) => d.id === m.dialog_id)) {
       void refresh();
@@ -172,6 +199,10 @@ export function Workspace({
         .sort(byLatest),
     );
   };
+  const outbox = useOutbox(store, user.id, confirmed && !leaving, (m) =>
+    onMessage(m, true),
+  );
+  const pendingByDialog = new Map(outbox.rows.map((m) => [m.dialog_id, m]));
   const { online, activity, sendTyping } = useEvents(
     onMessage,
     () => {
@@ -180,6 +211,7 @@ export function Workspace({
       void refresh();
     },
     confirmed,
+    receipts.accept,
   );
   const searching = !offline && route === "/new",
     admin = !offline && route === "/admin" && user.role === "admin";
@@ -202,9 +234,13 @@ export function Workspace({
       wantsFocus.current = false;
     }
   }, [route, selected?.id, loading]);
-  const filtered = dialogs.filter((d) =>
-    d.peer.username.includes(query.trim().toLowerCase()),
-  );
+  const filtered = dialogs
+    .filter((d) => d.peer.username.includes(query.trim().toLowerCase()))
+    .sort(
+      (a, b) =>
+        (pendingByDialog.get(b.id)?.seq ?? 0) -
+        (pendingByDialog.get(a.id)?.seq ?? 0),
+    );
   // Animate a conversation moving up when its latest message changes. Layout
   // offsets are independent of scroll and of the previous animation's transform.
   const list = useRef<HTMLDivElement>(null);
@@ -235,8 +271,15 @@ export function Workspace({
         { duration: 255, easing: "cubic-bezier(.2,.8,.2,1)" },
       );
     }
-  }, [dialogs, query, route, loading]);
+  }, [dialogs, query, route, loading, outbox.rows]);
   async function leave() {
+    if (
+      outbox.rows.length &&
+      !window.confirm(
+        "В очереди есть сообщения. При выходе они будут удалены с телефона. Выйти?",
+      )
+    )
+      return;
     setLeaving(true);
     try {
       await api("/logout", {});
@@ -277,9 +320,14 @@ export function Workspace({
           <LogOut size={18} />
         </IconButton>
       </SiteHeader>
-      {unavailable && (
+      {(unavailable || receipts.failed || outbox.warning) && (
         <div className="workspace-error">
-          <ErrorBox message="Не удалось сохранить данные на телефоне. Проверьте свободное место." />
+          <ErrorBox
+            message={
+              outbox.warning ||
+              "Не удалось сохранить данные на телефоне. Проверьте свободное место."
+            }
+          />
         </div>
       )}
       {error && !offline && (
@@ -338,47 +386,68 @@ export function Workspace({
                   {loading ? (
                     <p className="side-empty">Загрузка диалогов…</p>
                   ) : filtered.length ? (
-                    filtered.map((d) => (
-                      <a
-                        className={
-                          "dialog-row " + (did === d.id ? "active" : "")
-                        }
-                        key={d.id}
-                        href={"#/dialogs/" + d.id}
-                        aria-current={did === d.id ? "page" : undefined}
-                      >
-                        <span
-                          className="peer-avatar"
-                          title={activityLabel(activity[d.id])}
+                    filtered.map((d) => {
+                      const queued = pendingByDialog.get(d.id);
+                      const last = d.last_message;
+                      return (
+                        <a
+                          className={
+                            "dialog-row " + (did === d.id ? "active" : "")
+                          }
+                          key={d.id}
+                          href={"#/dialogs/" + d.id}
+                          aria-current={did === d.id ? "page" : undefined}
                         >
-                          <Avatar name={d.peer.username} />
-                          {activity[d.id]?.online && (
-                            <i aria-label="В сети" role="img" />
-                          )}
-                        </span>
-                        <div>
-                          <strong>{d.peer.username}</strong>
-                          <p
-                            className={
-                              activity[d.id]?.typing
-                                ? "typing-preview"
-                                : undefined
-                            }
+                          <span
+                            className="peer-avatar"
+                            title={activityLabel(activity[d.id])}
                           >
-                            {activity[d.id]?.typing
-                              ? "Печатает…"
-                              : d.last_message
-                                ? (d.last_message.sender_id === user.id
-                                    ? "Вы: "
-                                    : "") + previewText(d.last_message)
-                                : "Нет сообщений"}
-                          </p>
-                        </div>
-                        {d.last_message && (
-                          <time>{clock(d.last_message.created_at)}</time>
-                        )}
-                      </a>
-                    ))
+                            <Avatar name={d.peer.username} />
+                            {activity[d.id]?.online && (
+                              <i aria-label="В сети" role="img" />
+                            )}
+                          </span>
+                          <div>
+                            <strong>{d.peer.username}</strong>
+                            <p
+                              className={
+                                activity[d.id]?.typing
+                                  ? "typing-preview"
+                                  : undefined
+                              }
+                            >
+                              {queued
+                                ? (queued.error
+                                    ? "Не отправлено · "
+                                    : "В очереди · ") +
+                                  (queued.photo
+                                    ? "📷 " + (queued.body || "Фотография")
+                                    : queued.body)
+                                : activity[d.id]?.typing
+                                  ? "Печатает…"
+                                  : d.last_message
+                                    ? (d.last_message.sender_id === user.id
+                                        ? "Вы: "
+                                        : "") + previewText(d.last_message)
+                                    : "Нет сообщений"}
+                            </p>
+                          </div>
+                          {(queued || last) && (
+                            <span className="last-time">
+                              {!queued && last?.sender_id === user.id && (
+                                <Delivery
+                                  id={last.id}
+                                  receipt={d.receipts?.find(
+                                    (r) => r.user_id === d.peer.id,
+                                  )}
+                                />
+                              )}
+                              <time>{clock((queued ?? last)!.created_at)}</time>
+                            </span>
+                          )}
+                        </a>
+                      );
+                    })
                   ) : (
                     <div className="side-empty">
                       <Mail />
@@ -417,6 +486,8 @@ export function Workspace({
                 draft={drafts.get(selected.id) ?? { body: "" }}
                 updateDraft={updateDraft}
                 onSaved={onMessage}
+                outbox={store ? outbox : undefined}
+                report={receipts.report}
               />
             </Mobile.Provider>
           ) : did !== null && loading ? (

@@ -1714,3 +1714,46 @@ textarea::placeholder {
     scale: 1;
   }
 }
+
+/* Delivery receipts and locally queued messages */
+.message-meta,
+.message-meta [role="status"],
+.delivery,
+.dialog-row .last-time {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.message-meta {
+  align-self: flex-end;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.dialog-row .last-time {
+  align-self: flex-start;
+  flex: none;
+}
+.delivery.read {
+  color: #076da1;
+}
+:root[data-theme="dark"] .delivery.read {
+  color: #74ceff;
+}
+.message-meta .send-error,
+.failed-outgoing {
+  color: var(--danger);
+}
+.failed-outgoing {
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+.failed-outgoing > div {
+  display: flex;
+  gap: var(--s3);
+  flex-wrap: wrap;
+}
+.failed-outgoing button {
+  min-height: 40px;
+}

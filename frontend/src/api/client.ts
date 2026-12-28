@@ -25,6 +25,7 @@ export interface SharedFile {
   size: number;
 }
 export interface Message {
+  client_id?: string | null;
   files?: SharedFile[];
   attachments?: Photo[];
   id: number;
@@ -33,7 +34,29 @@ export interface Message {
   body: string;
   created_at: string;
 }
+export interface Receipt {
+  dialog_id: number;
+  user_id: number;
+  delivered_id: number;
+  read_id: number;
+}
+
+export function mergeReceipts(prior?: Receipt[], incoming?: Receipt[]) {
+  if (!prior || !incoming) return incoming ?? prior;
+  const rows = new Map(prior.map((r) => [r.user_id, r]));
+  for (const r of incoming) {
+    const old = rows.get(r.user_id);
+    rows.set(r.user_id, {
+      ...r,
+      delivered_id: Math.max(old?.delivered_id ?? 0, r.delivered_id),
+      read_id: Math.max(old?.read_id ?? 0, r.read_id),
+    });
+  }
+  return [...rows.values()];
+}
+
 export interface Dialog {
+  receipts?: Receipt[];
   id: number;
   peer: Peer;
   last_message: Message | null;
@@ -71,8 +94,8 @@ async function request<T>(
   if (init.signal?.aborted || !networkAvailable()) throw disconnected();
   init.signal?.addEventListener("abort", cancel, { once: true });
   const timer =
-    androidClient && !init.method
-      ? setTimeout(cancel, path.startsWith("/attachments/") ? 30000 : 8000)
+    (!init.method && androidClient) || init.signal
+      ? setTimeout(cancel, path.startsWith("/attachments/") ? 30000 : 12000)
       : undefined;
   try {
     const response = await fetch("/api" + path, {
@@ -131,6 +154,7 @@ export function api<T>(
       ? { cache: "no-store", signal }
       : {
           method: "POST",
+          signal,
           headers: {
             "Content-Type": "application/json",
             "X-Imsit-Request": "1",
@@ -185,13 +209,10 @@ const upgradeHint =
 
 async function checkUploadSupport(kind: UploadKind, signal: AbortSignal) {
   const request = async (path: string) => {
-    const response = await fetch("/api/" + path, { cache: "no-store", signal });
-    if (!response.ok)
-      throw new ApiError(
-        response.status,
-        "Не удалось проверить версию сервера.",
-      );
-    return response.json();
+    return api<{
+      uploads?: string[];
+      paths?: Record<string, { post?: unknown }>;
+    }>("/" + path, undefined, signal);
   };
   try {
     const { uploads } = await request("health");

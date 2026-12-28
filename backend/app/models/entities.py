@@ -47,6 +47,20 @@ class Dialog(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     first_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     second_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    receipts: Mapped[list["DialogReceipt"]] = relationship(
+        lazy="raise", order_by="DialogReceipt.user_id"
+    )
+
+
+class DialogReceipt(Base):
+    __tablename__ = "dialog_receipts"
+    __table_args__ = (
+        CheckConstraint("read_id IS NULL OR read_id <= delivered_id", name="receipt_order"),
+    )
+    dialog_id: Mapped[int] = mapped_column(ForeignKey("dialogs.id"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    delivered_id: Mapped[int] = mapped_column(ForeignKey("messages.id"))
+    read_id: Mapped[int | None] = mapped_column(ForeignKey("messages.id"))
 
 
 class Message(Base):

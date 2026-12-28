@@ -182,6 +182,62 @@ def test_concurrent_unordered_pair_and_paged_history(client):
     ]
 
 
+def test_text_retries_are_atomic_and_legacy_posts_remain_distinct(client):
+    a, ha = create(client)
+    b, hb = create(client)
+    path = f"/api/dialogs/{dialog(client, ha, b)}/messages"
+    data = {"client_id": uuid4().hex, "body": "  повтор  "}
+
+    with client.websocket_connect("/api/events", headers=hb) as ws:
+        assert ws.receive_json()["type"] == "heartbeat"
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(lambda _: client.post(path, headers=ha, json=data), range(6)))
+        assert sorted(r.status_code for r in results) == [200] * 5 + [201]
+        saved = results[0].json()
+        assert all(r.json() == saved for r in results)
+        assert saved["client_id"] == data["client_id"] and saved["sender_id"] == a["id"]
+        assert saved["body"] == "повтор"
+        assert ws.receive_json() == {"type": "message.created", "message": saved}
+        retry = client.post(path, headers=ha, json={**data, "body": saved["body"]})
+        assert retry.status_code == 200 and retry.json() == saved
+        conflict = client.post(path, headers=ha, json={**data, "body": "изменено"})
+        assert (
+            conflict.status_code == 409 and conflict.json()["error"]["code"] == "message_conflict"
+        )
+        assert client.get(path, headers=hb).json()["items"] == [saved]
+        assert client.get("/api/dialogs", headers=ha).json()[0]["last_message"] == saved
+
+        # A legacy message must be the next event, with no duplicate notification in between.
+        ids = {saved["id"]}
+        for _ in range(2):
+            legacy = client.post(path, headers=ha, json={"body": saved["body"]})
+            assert legacy.status_code == 201 and "client_id" not in legacy.json()
+            assert ws.receive_json() == {"type": "message.created", "message": legacy.json()}
+            ids.add(legacy.json()["id"])
+        assert len(ids) == 3
+
+
+def test_operation_belongs_to_sender_and_dialog_across_message_types(client, tmp_path):
+    client.app.state.media_dir = tmp_path
+    _, ha = create(client)
+    b, hb = create(client)
+    c, _ = create(client)
+    ab = f"/api/dialogs/{dialog(client, ha, b)}"
+    ac = f"/api/dialogs/{dialog(client, ha, c)}"
+    data = {"client_id": uuid4().hex}
+    for key in ["", "A" * 32, "1" * 33, "0" * 31]:
+        invalid = {"body": "текст", "client_id": key}
+        assert client.post(ab + "/messages", headers=ha, json=invalid).status_code == 422
+    for path, headers in [(ab, ha), (ab, hb), (ac, ha)]:
+        result = client.post(path + "/messages", headers=headers, json={**data, "body": "текст"})
+        assert result.status_code == 201
+    for endpoint in ["/photos", "/files"]:
+        conflict = client.post(ab + endpoint, headers=ha, data=data, files=photo_upload())
+        assert conflict.status_code == 409 and conflict.json()["error"]["code"] == "upload_conflict"
+    assert not list(tmp_path.iterdir())
+    assert len(client.get(ab + "/messages", headers=hb).json()["items"]) == 2
+
+
 def test_foreign_dialog_and_admin_privacy(client):
     from app.core.db import Sessions
     from app.models.entities import User
@@ -230,6 +286,11 @@ def test_ws_delivery_two_tabs_and_outsider_exclusion(client):
         r = client.post(f"/api/dialogs/{ab}/messages", json={"body": "private"}, headers=ha)
         for socket in (tab, second):
             assert socket.receive_json() == {"type": "message.created", "message": r.json()}
+        receipt = client.post(
+            f"/api/dialogs/{ab}/receipts", json={"read_id": r.json()["id"]}, headers=hb
+        )
+        for socket in (tab, second):
+            assert socket.receive_json() == {"type": "receipt.updated", "receipt": receipt.json()}
         marker = client.post(
             f"/api/dialogs/{ac}/messages", json={"body": "marker"}, headers=ha
         ).json()
@@ -239,6 +300,91 @@ def test_ws_delivery_two_tabs_and_outsider_exclusion(client):
             with pytest.raises(WebSocketDisconnect) as exc:
                 socket.receive_json()
             assert exc.value.code == 4401
+
+
+def test_receipts_require_explicit_updates_and_reach_both_participants(client):
+    a, ha = create(client)
+    b, hb = create(client)
+    did = dialog(client, ha, b)
+    path = f"/api/dialogs/{did}/messages"
+    url = f"/api/dialogs/{did}/receipts"
+    first, last, reply = [
+        client.post(path, headers=h, json={"body": "текст"}).json()["id"] for h in (ha, ha, hb)
+    ]
+    delivered = {"dialog_id": did, "user_id": b["id"], "delivered_id": first, "read_id": 0}
+    read = {**delivered, "delivered_id": last, "read_id": last}
+    reverse = {"dialog_id": did, "user_id": a["id"], "delivered_id": reply, "read_id": reply}
+    with client.websocket_connect("/api/events", headers=ha) as sender:
+        assert sender.receive_json()["type"] == "heartbeat"
+        with client.websocket_connect("/api/events", headers=hb) as recipient:
+            assert recipient.receive_json()["type"] == "heartbeat"
+            assert sender.receive_json()["type"] == "activity.snapshot"
+            assert len(client.get(path, headers=hb).json()["items"]) == 3
+            assert client.get("/api/dialogs", headers=ha).json()[0]["receipts"] == []
+            for headers, update, expected, changed in [
+                (hb, {"delivered_id": first}, delivered, True),
+                (hb, {"delivered_id": first}, delivered, False),
+                (hb, {"read_id": last}, read, True),
+                (hb, {"delivered_id": first, "read_id": first}, read, False),
+                (ha, {"read_id": reply}, reverse, True),
+            ]:
+                result = client.post(url, headers=headers, json=update)
+                assert result.status_code == 200 and result.json() == expected
+                if changed:
+                    for socket in (sender, recipient):
+                        assert socket.receive_json() == {
+                            "type": "receipt.updated",
+                            "receipt": expected,
+                        }
+    for headers in [ha, hb]:
+        assert client.get("/api/dialogs", headers=headers).json()[0]["receipts"] == [reverse, read]
+    reopened = client.post("/api/dialogs", headers=hb, json={"peer_id": a["id"]})
+    assert reopened.json()["receipts"] == [reverse, read]
+
+
+def test_receipts_only_accept_incoming_messages_from_this_dialog(client):
+    a, ha = create(client)
+    b, hb = create(client)
+    c, hc = create(client)
+    ab = dialog(client, ha, b)
+    ac = dialog(client, ha, c)
+    url = f"/api/dialogs/{ab}/receipts"
+    incoming, own, other = [
+        client.post(f"/api/dialogs/{did}/messages", headers=h, json={"body": "x"}).json()["id"]
+        for did, h in [(ab, ha), (ab, hb), (ac, ha)]
+    ]
+    data = {"delivered_id": incoming}
+    assert client.post(url, json=data).status_code == 401
+    assert client.post(url, headers=hc, json=data).status_code == 404
+    for invalid in [
+        {},
+        {"read_id": own},
+        {**data, "read_id": other},
+        {"delivered_id": 2147483647},
+        {"delivered_id": 0},
+        {"read_id": True},
+        {**data, "user_id": a["id"]},
+    ]:
+        assert client.post(url, headers=hb, json=invalid).status_code == 422
+    assert client.get("/api/dialogs", headers=hb).json()[0]["receipts"] == []
+
+
+def test_concurrent_receipts_preserve_highest_delivered_and_read(client):
+    _, ha = create(client)
+    b, hb = create(client)
+    path = f"/api/dialogs/{dialog(client, ha, b)}"
+    first, middle, last = [
+        client.post(path + "/messages", headers=ha, json={"body": "x"}).json()["id"]
+        for _ in range(3)
+    ]
+    updates = [{"delivered_id": last}, {"read_id": middle}, {"read_id": first}] * 2
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(
+            pool.map(lambda d: client.post(path + "/receipts", headers=hb, json=d), updates)
+        )
+    assert all(r.status_code == 200 for r in results)
+    (receipt,) = client.get("/api/dialogs", headers=ha).json()[0]["receipts"]
+    assert receipt["delivered_id"] == last and receipt["read_id"] == middle
 
 
 def test_expired_session_and_ws_origin(client):
@@ -626,6 +772,34 @@ def photo_upload():
     return {"file": ("sample.png", blob.getvalue(), "image/png")}
 
 
+def test_photo_receipt_commit_and_notification_failures(client, tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    client.app.state.media_dir = tmp_path
+    _, sender = create(client)
+    peer, recipient = create(client)
+    path = f"/api/dialogs/{dialog(client, sender, peer)}"
+    photo = client.post(
+        path + "/photos", headers=sender, data={"client_id": uuid4().hex}, files=photo_upload()
+    ).json()
+    update = {"read_id": photo["id"]}
+    publish = AsyncMock(side_effect=OSError("notification unavailable"))
+    monkeypatch.setattr(client.app.state.hub, "publish", publish)
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncSession, "commit", AsyncMock(side_effect=SQLAlchemyError()))
+        failed = client.post(path + "/receipts", headers=recipient, json=update)
+        assert failed.status_code == 500
+    publish.assert_not_awaited()
+    assert client.get("/api/dialogs", headers=sender).json()[0]["receipts"] == []
+
+    saved = client.post(path + "/receipts", headers=recipient, json=update)
+    assert saved.status_code == 200 and saved.json()["delivered_id"] == photo["id"]
+    assert client.post(path + "/receipts", headers=recipient, json=update).json() == saved.json()
+    publish.assert_awaited_once()
+    assert client.get("/api/dialogs", headers=sender).json()[0]["receipts"] == [saved.json()]
+
+
 def test_photo_delivery_privacy_and_retry(client, tmp_path):
     from io import BytesIO
     from PIL import Image
@@ -663,7 +837,10 @@ def test_photo_delivery_privacy_and_retry(client, tmp_path):
         assert first.status_code == 201
         message = first.json()
         assert message["body"] == "📷 Фотография" and message["sender_id"] == a["id"]
+        assert message["client_id"] == fields["client_id"]
         assert ws.receive_json() == {"type": "message.created", "message": message}
+        text = {"client_id": fields["client_id"], "body": message["body"]}
+        assert client.post(path + "/messages", headers=ha, json=text).status_code == 409
         again = send(ha, fields)
         assert again.status_code == 200 and again.json() == message
         assert send(ha, {**fields, "caption": "изменена"}).status_code == 409
@@ -741,6 +918,9 @@ def test_download_only_file_privacy_and_deduplication(client, tmp_path):
         assert ws.receive_json()["message"] == message
         assert not message["attachments"]
         assert message["body"] == "📎 example.html"
+        assert message["client_id"] == fields["client_id"]
+        text = {"client_id": fields["client_id"], "body": message["body"]}
+        assert client.post(path + "/messages", headers=ha, json=text).status_code == 409
         (item,) = message["files"]
         assert item["original_name"] == "example.html" and item["caption"] == "документ"
         assert not {"source_digest", "storage_key", "thumbnail_key"} & item.keys()

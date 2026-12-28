@@ -10,6 +10,7 @@ from starlette.websockets import WebSocketDisconnect
 from app.core.config import WS_CONNECTIONS_PER_USER
 from app.core.db import Sessions
 from app.core.errors import Problem
+from app.schemas.chat import Receipt
 from app.services.accounts import authenticate, mark_seen
 from app.services import dialogs
 from app.services.dialogs import accessible, is_member
@@ -137,14 +138,14 @@ class Hub:
             for did, uid, seen in contacts
         ]
 
-    async def update(self, client, dialog=None, message=None, *, heartbeat=False):
+    async def update(self, client, dialog=None, event=None, *, heartbeat=False):
         async with client.lock:
             if client.closed or client not in self.clients:
                 return
             try:
                 async with Sessions() as db:
                     user = await authenticate(db, client.digest)
-                    if message is None:
+                    if dialog is None:
                         if heartbeat:
                             await mark_seen(db, user.id)
                         contacts = await dialogs.contacts(db, user.id)
@@ -152,12 +153,7 @@ class Hub:
                             "type": "heartbeat" if heartbeat else "activity.snapshot",
                             "activity": self.snapshot(client, contacts),
                         }
-                    elif is_member(dialog, user.id):
-                        event = {
-                            "type": "message.created",
-                            "message": message.model_dump(mode="json"),
-                        }
-                    else:
+                    elif not is_member(dialog, user.id):
                         return
                 await asyncio.wait_for(client.socket.send_json(event), 2)
             except Problem:
@@ -170,11 +166,11 @@ class Hub:
                 TimeoutError,
             ) as exc:
                 operation = (
-                    "delivery" if message is not None else "heartbeat" if heartbeat else "presence"
+                    "delivery" if dialog is not None else "heartbeat" if heartbeat else "presence"
                 )
                 log_failure(operation, exc)
                 await self._close(client, 1011)
-                if message is not None:
+                if dialog is not None:
                     raise
 
     async def watch_activity(self, client):
@@ -193,10 +189,15 @@ class Hub:
             except TimeoutError:
                 pass
 
-    async def publish(self, dialog, message):
+    async def publish(self, dialog, payload):
+        data = payload.model_dump(mode="json")
+        if isinstance(payload, Receipt):
+            event = {"type": "receipt.updated", "receipt": data}
+        else:
+            event = {"type": "message.created", "message": data}
         results = await asyncio.gather(
             *(
-                self.update(c, dialog, message)
+                self.update(c, dialog, event)
                 for c in list(self.clients)
                 if is_member(dialog, c.uid)
             ),

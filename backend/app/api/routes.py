@@ -38,6 +38,8 @@ from app.schemas.chat import (
     NewDialog,
     NewMessage,
     Peer,
+    Receipt,
+    ReceiptUpdate,
     SavedMessage,
     TypingSignal,
 )
@@ -149,18 +151,31 @@ async def history(
     return await dialogs.history(db, me.id, did, before, limit)
 
 
-@router.post("/dialogs/{did}/messages", response_model=SavedMessage, status_code=201)
-async def send(did: ResourceID, data: NewMessage, request: Request, db: DB, me: Me):
-    dialog, message = await dialogs.send(db, me.id, did, data)
-    return await publish(request, dialog, message)
+@router.post("/dialogs/{did}/receipts", response_model=Receipt)
+async def acknowledge(did: ResourceID, data: ReceiptUpdate, request: Request, db: DB, me: Me):
+    dialog, receipt, changed = await dialogs.acknowledge(db, me.id, did, data)
+    if changed:
+        await publish(request, dialog, receipt)
+    return receipt
 
 
-upload_options = {
+message_options = {
     "response_model": SavedMessage,
     "status_code": 201,
-    "responses": {200: {"model": SavedMessage, "description": "Повтор сохранённой операции"}},
-    "openapi_extra": UPLOAD_SCHEMA,
+    "responses": {
+        200: {"model": SavedMessage, "description": "Повтор сохранённой операции"},
+        409: {"description": "Ключ операции уже использован для другого сообщения"},
+    },
 }
+upload_options = {**message_options, "openapi_extra": UPLOAD_SCHEMA}
+
+
+@router.post("/dialogs/{did}/messages", **message_options)
+async def send(
+    did: ResourceID, data: NewMessage, request: Request, response: Response, db: DB, me: Me
+):
+    dialog, message, created = await dialogs.send(db, me.id, did, data)
+    return await message_response(request, response, dialog, message, created)
 
 
 @router.post("/dialogs/{did}/photos", **upload_options)
@@ -186,10 +201,7 @@ async def upload(did, request, response, db, me, *, as_file):
         dialog, message, created = await attachments.save(
             db, digest(request), did, draft, filename, data, state.media_dir
         )
-    if not created:
-        response.status_code = 200
-        return message
-    return await publish(request, dialog, message)
+    return await message_response(request, response, dialog, message, created)
 
 
 @router.get(
@@ -227,21 +239,30 @@ async def attachment(
     )
 
 
-async def publish(request, dialog, message):
+async def message_response(request, response, dialog, message, created):
+    if created:
+        await publish(request, dialog, message)
+    else:
+        response.status_code = 200
+    return message
+
+
+async def publish(request, dialog, payload):
     try:
-        await request.app.state.hub.publish(dialog, message)
+        await request.app.state.hub.publish(dialog, payload)
     except Exception as exc:
-        # The transaction is committed. A failed notification is recoverable through history.
+        # The transaction is committed. A failed notification is recoverable through REST.
         logger.error(
             json.dumps(
                 {
-                    "event": "message_publish_failed",
+                    "event": "receipt_publish_failed"
+                    if isinstance(payload, Receipt)
+                    else "message_publish_failed",
                     "request_id": request.state.request_id,
                     "kind": type(exc).__name__,
                 }
             )
         )
-    return message
 
 
 @router.websocket("/events")

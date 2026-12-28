@@ -1,6 +1,6 @@
 import { androidClient, networkAvailable } from "../platform";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Message } from "../api/client";
+import type { Message, Receipt } from "../api/client";
 
 import type { Activity, SendTyping } from "./activity";
 
@@ -8,9 +8,10 @@ export function useEvents(
   onMessage: (m: Message) => void,
   onReady: () => void,
   enabled = true,
+  onReceipt?: (r: Receipt) => void,
 ) {
-  const callbacks = useRef({ onMessage, onReady });
-  callbacks.current = { onMessage, onReady };
+  const callbacks = useRef({ onMessage, onReady, onReceipt });
+  callbacks.current = { onMessage, onReady, onReceipt };
   const [online, setOnline] = useState(false);
   const [activity, setActivity] = useState<Record<number, Activity>>({});
   const liveSocket = useRef<WebSocket | null>(null);
@@ -60,6 +61,8 @@ export function useEvents(
             ),
           );
         }
+        if (event.type === "receipt.updated")
+          callbacks.current.onReceipt?.(event.receipt);
         if (event.type === "message.created")
           callbacks.current.onMessage(event.message);
       };

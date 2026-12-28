@@ -1,3 +1,6 @@
+import { Delivery, OutgoingBubble } from "../features/Delivery";
+import { useVisibleRead } from "../features/useReceipts";
+import { storageWarning, type Outbox } from "../offline/useOutbox";
 import { Mobile } from "../offline/archive";
 import {
   useCallback,
@@ -27,7 +30,6 @@ import {
   previewText,
   uploadAttachment,
   type UploadKind,
-  type Photo,
   type Dialog,
   type History,
   type Message,
@@ -41,6 +43,7 @@ import {
   photoFormats,
   operationId,
   type Draft,
+  type ViewablePhoto,
 } from "../features/Photos";
 import { AttachmentSheet } from "../features/AttachmentSheet";
 import { reduceMotion } from "../features/useModal";
@@ -61,6 +64,8 @@ interface Props {
   user: User;
   revision: number;
   onSaved: (m: Message) => void;
+  outbox?: Outbox;
+  report: (did: number, id: number, read?: boolean) => void;
   listener: RefObject<((m: Message) => void) | null>;
   draft: Draft;
   updateDraft: (id: number, draft?: Draft) => void;
@@ -73,6 +78,8 @@ export function Chat({
   activity,
   sendTyping,
   onSaved,
+  outbox,
+  report,
   listener,
   draft,
   updateDraft,
@@ -84,7 +91,7 @@ export function Chat({
     [loading, setLoading] = useState(true),
     [older, setOlder] = useState(false);
   const [error, setError] = useState(""),
-    [viewing, setViewing] = useState<Photo | null>(null),
+    [viewing, setViewing] = useState<ViewablePhoto | null>(null),
     [picking, setPicking] = useState<HTMLButtonElement | null>(null),
     [dragging, setDragging] = useState(false),
     [unseen, setUnseen] = useState(false),
@@ -95,7 +102,20 @@ export function Chat({
     lock = useRef(false);
   const { body, attachment, sending } = draft;
   const file = attachment?.file;
+  const receipt = dialog.receipts?.find((r) => r.user_id === dialog.peer.id);
+  const acknowledged = new Set(
+    items
+      .filter((m) => m.sender_id === user.id && m.client_id)
+      .map((m) => m.client_id),
+  );
+  const queued =
+    outbox?.rows.filter(
+      (m) => m.dialog_id === dialog.id && !acknowledged.has(m.client_id),
+    ) ?? [];
+  const tail = queued.at(-1)?.seq;
+  const lastQueued = useRef<number | undefined>(undefined);
   const incoming = useRef<number | null>(null);
+  useVisibleRead(scroll, items, user.id, !!viewing || !!picking, report);
   const scrollMotion = useRef<Animation | undefined>(undefined);
   useLayoutEffect(() => {
     const el = scroll.current!;
@@ -223,6 +243,9 @@ export function Chat({
   useLayoutEffect(() => {
     const el = scroll.current;
     if (!el) return;
+    if (tail && (!lastQueued.current || tail > lastQueued.current))
+      forceScroll.current = true;
+    lastQueued.current = tail;
     if (anchor.current) {
       const target = el.querySelector('[data-mid="' + anchor.current.id + '"]');
       if (target)
@@ -258,7 +281,7 @@ export function Chat({
       setUnseen(false);
     }
     incoming.current = null;
-  }, [items]);
+  }, [items, tail]);
   function rememberPosition() {
     const el = scroll.current;
     if (!el) return;
@@ -305,7 +328,10 @@ export function Chat({
     // A native picker may finish while /me is still being rechecked.
     if (sending) return;
     let reason = "";
-    if (!candidate.size) reason = "Выберите непустой файл.";
+    if (offline && kind === "file")
+      reason =
+        "Для отправки файла нужно подключение. Без сети можно выбрать фотографию.";
+    else if (!candidate.size) reason = "Выберите непустой файл.";
     else if (kind === "photo" && !photoFormats.includes(candidate.type))
       reason = "Выберите фотографию JPEG, PNG или WebP.";
     else if (candidate.size > 15 * 1024 * 1024)
@@ -323,7 +349,7 @@ export function Chat({
     if (window.matchMedia("(pointer:fine)").matches) draftBox.current?.focus();
   }
   function choose(files: FileList) {
-    if (offline || sending || !files.length) return;
+    if (sending || !files.length) return;
     if (files.length !== 1) {
       updateDraft(dialog.id, {
         ...draft,
@@ -335,8 +361,7 @@ export function Chat({
   }
   useEffect(() => {
     function paste(event: ClipboardEvent) {
-      if (offline || viewing || picking || !event.clipboardData?.files.length)
-        return;
+      if (viewing || picking || !event.clipboardData?.files.length) return;
       if (event.target instanceof HTMLInputElement) return;
       event.preventDefault();
       choose(event.clipboardData.files);
@@ -346,13 +371,43 @@ export function Chat({
   });
   async function send(e?: FormEvent) {
     e?.preventDefault();
-    if (offline || lock.current || sending || (!file && !body.trim())) return;
+    if (lock.current || sending || (!file && !body.trim())) return;
+    if (offline && (!outbox || attachment?.kind === "file")) {
+      setError(
+        attachment?.kind === "file"
+          ? "Для отправки файла нужно подключение."
+          : storageWarning,
+      );
+      return;
+    }
     if ([...body].length > 4000) {
       setError("Сообщение длиннее 4000 символов.");
       return;
     }
     typing.stop();
     lock.current = true;
+    const clientId = attachment?.clientId ?? draft.clientId ?? operationId();
+    if (outbox && attachment?.kind !== "file") {
+      updateDraft(dialog.id, { ...draft, sending: true, error: undefined });
+      setError("");
+      try {
+        await outbox.enqueue({
+          sender_id: user.id,
+          dialog_id: dialog.id,
+          client_id: clientId,
+          body: body.trim(),
+          created_at: new Date().toISOString(),
+          photo: file,
+        });
+        updateDraft(dialog.id);
+        draftBox.current?.focus();
+      } catch {
+        updateDraft(dialog.id, { ...draft, error: storageWarning });
+      } finally {
+        lock.current = false;
+      }
+      return;
+    }
     const upload = attachment ? new AbortController() : undefined;
     const active = {
       ...draft,
@@ -375,12 +430,15 @@ export function Chat({
               upload.signal,
               (progress) => updateDraft(dialog.id, { ...active, progress }),
             )
-          : await api<Message>("/dialogs/" + dialog.id + "/messages", { body });
+          : await api<Message>("/dialogs/" + dialog.id + "/messages", {
+              body,
+              client_id: dialog.receipts ? clientId : undefined,
+            });
       onSaved(msg);
       updateDraft(dialog.id);
       draftBox.current?.focus();
     } catch (e) {
-      updateDraft(dialog.id, { ...draft, error: explain(e) });
+      updateDraft(dialog.id, { ...draft, clientId, error: explain(e) });
     } finally {
       lock.current = false;
     }
@@ -391,7 +449,7 @@ export function Chat({
       onDragOver={(e) => {
         if (!e.dataTransfer.types.includes("Files")) return;
         e.preventDefault();
-        if (!offline && !sending) setDragging(true);
+        if (!sending) setDragging(true);
       }}
       onDragLeave={(e) => {
         if (
@@ -443,7 +501,7 @@ export function Chat({
             role="status"
           >
             {activity?.online && <i aria-hidden="true" />}
-            {offline ? "Сохранённые сообщения" : activityLabel(activity)}
+            {offline ? "Отправим при подключении" : activityLabel(activity)}
           </span>
         </div>
       </div>
@@ -475,10 +533,10 @@ export function Chat({
               {older ? "Загрузка…" : "Ранние сообщения"}
             </button>
           )}
-          {loading && !items.length && (
+          {loading && !items.length && !queued.length && (
             <p className="center-info">Загрузка истории…</p>
           )}
-          {!loading && !items.length && !error && (
+          {!loading && !items.length && !queued.length && !error && (
             <div className="chat-start">
               <MailOpen size={32} />
               <h3>
@@ -497,7 +555,10 @@ export function Chat({
                     <span>{day}</span>
                   </div>
                 )}
-                <div className={"message " + (own ? "own" : "incoming")}>
+                <div
+                  data-incoming={own ? undefined : m.id}
+                  className={"message " + (own ? "own" : "incoming")}
+                >
                   <div className="bubble">
                     <span className="message-who">
                       <Avatar
@@ -522,17 +583,40 @@ export function Chat({
                     ) : (
                       <p>{m.body}</p>
                     )}
-                    <time
-                      dateTime={m.created_at}
-                      title={new Date(m.created_at).toLocaleString("ru-RU")}
-                    >
-                      {clock(m.created_at)}
-                    </time>
+                    <span className="message-meta">
+                      <time
+                        dateTime={m.created_at}
+                        title={new Date(m.created_at).toLocaleString("ru-RU")}
+                      >
+                        {clock(m.created_at)}
+                      </time>
+                      {own && <Delivery id={m.id} receipt={receipt} />}
+                    </span>
                   </div>
                 </div>
               </div>
             );
           })}
+          {outbox &&
+            queued.map((item, index) => {
+              const prior = index ? queued[index - 1] : items.at(-1);
+              const day = dateLabel(item.created_at);
+              return (
+                <div key={item.client_id}>
+                  {(!prior || dateLabel(prior.created_at) !== day) && (
+                    <div className="day">
+                      <span>{day}</span>
+                    </div>
+                  )}
+                  <OutgoingBubble
+                    item={item}
+                    name={user.username}
+                    outbox={outbox}
+                    open={setViewing}
+                  />
+                </div>
+              );
+            })}
         </div>
         <div className="sr-only">
           {announcements.map((m) => (
@@ -563,9 +647,9 @@ export function Chat({
             Обновить историю
           </button>
         )}
-        {offline ? (
+        {offline && !outbox ? (
           <p className="center-info">
-            Отправка станет доступна после подключения
+            Для отправки без сети требуется локальное хранилище.
           </p>
         ) : (
           <>
@@ -596,7 +680,13 @@ export function Chat({
               <textarea
                 ref={draftBox}
                 aria-label="Текст сообщения"
-                placeholder={file ? "Добавьте подпись…" : "Напишите сообщение…"}
+                placeholder={
+                  file
+                    ? "Добавьте подпись…"
+                    : offline
+                      ? "Напишите сообщение без сети…"
+                      : "Напишите сообщение…"
+                }
                 rows={1}
                 readOnly={sending}
                 value={body}

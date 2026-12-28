@@ -1,6 +1,6 @@
 import re
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
@@ -32,8 +32,12 @@ class NewDialog(Input):
     peer_id: int = Field(gt=0, le=2147483647)
 
 
+ClientId = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
+
+
 class NewMessage(Input):
     body: str = Field(max_length=4000)
+    client_id: ClientId | None = None
 
     @field_validator("body")
     @classmethod
@@ -54,7 +58,7 @@ class Account(Peer):
 
 
 class UploadDraft(Input):
-    client_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    client_id: ClientId
     caption: str = Field(default="", max_length=4000)
 
     @field_validator("caption")
@@ -88,16 +92,39 @@ class SavedMessage(BaseModel):
     id: int
     dialog_id: int
     sender_id: int
+    client_id: ClientId | None = Field(default=None, exclude_if=lambda value: value is None)
     body: str
     created_at: datetime
     attachments: list[AttachmentView] = Field(default_factory=list)
     files: list[FileView] = Field(default_factory=list)
 
 
+MessageId = Annotated[int, Field(strict=True, gt=0, le=2147483647)]
+
+
+class ReceiptUpdate(Input):
+    delivered_id: MessageId | None = None
+    read_id: MessageId | None = None
+
+
+class Receipt(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    dialog_id: int
+    user_id: int
+    delivered_id: int
+    read_id: int
+
+    @field_validator("read_id", mode="before")
+    @classmethod
+    def unread(cls, value):
+        return 0 if value is None else value
+
+
 class DialogView(BaseModel):
     id: int
     peer: Peer
     last_message: SavedMessage | None
+    receipts: list[Receipt]
 
 
 class History(BaseModel):

@@ -76,9 +76,10 @@ async def save(
     kind = "file" if isinstance(upload, File) else "photo"
     existing = await store.message_by_operation(db, did, user.id, draft.client_id)
     if existing is not None:
-        previous = existing.uploads[0]
+        previous = existing.uploads[0] if existing.uploads else None
         if (
-            previous.type != kind
+            previous is None
+            or previous.type != kind
             or previous.source_digest != upload.source_digest
             or previous.caption != draft.caption
             or (kind == "file" and previous.original_name != name)

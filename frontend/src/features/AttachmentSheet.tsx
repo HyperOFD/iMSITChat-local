@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Mobile } from "../offline/archive";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   ArrowUp,
   Camera,
@@ -198,6 +205,7 @@ function DeviceSheet({
   close: () => void;
   pick: Props["onPick"];
 }) {
+  const { offline } = useContext(Mobile);
   const [gallery, setGallery] = useState<Gallery>({
     status: "system",
     ids: [],
@@ -353,7 +361,11 @@ function DeviceSheet({
           <Camera />
           Камера
         </button>
-        <button onClick={documentPicker}>
+        <button
+          onClick={documentPicker}
+          disabled={offline}
+          title={offline ? "Для файла нужно подключение" : undefined}
+        >
           <FileText />
           Файл
         </button>

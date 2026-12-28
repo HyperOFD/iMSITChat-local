@@ -27,6 +27,7 @@ export class Archive {
   private generation: number;
   private transfers = new Map<number, Promise<Blob | undefined>>();
   onHistory?: (did: number) => void;
+  onPage?: (items: Message[]) => void;
   readonly images = new EventTarget();
 
   constructor(
@@ -97,11 +98,12 @@ export class Archive {
     if (this.stopped) return;
     void this.store
       .saveMessages(msg.dialog_id, [msg])
-      .then(() => {
-        if (msg.attachments?.length)
-          this.enqueue(msg.attachments.map((p) => p.id));
-      })
+      .then(() => this.prefetch(msg))
       .catch(this.handle);
+  }
+
+  prefetch(msg: Message) {
+    if (msg.attachments?.length) this.enqueue(msg.attachments.map((p) => p.id));
   }
 
   private schedule(did: number, latest: number) {
@@ -161,6 +163,7 @@ export class Archive {
       more ? { head, target: top, before: first } : { head: top },
     );
     if (this.stopped) return;
+    this.onPage?.(items);
     this.onHistory?.(did);
     if (items.some((msg) => msg.attachments?.length))
       this.enqueue(items.flatMap((m) => m.attachments?.map((p) => p.id) ?? []));
@@ -187,7 +190,10 @@ export class Archive {
 
   private async loadPhoto(id: number, background: boolean) {
     const saved = await this.store.photo(id);
-    if (saved || this.stopped) return saved;
+    // Outgoing photos are available immediately as Files. A successful
+    // background fetch replaces that fallback with the server Blob.
+    if (this.stopped || (saved && !(background && saved instanceof File)))
+      return saved;
     if (background) await this.waitTurn();
     if (this.stopped) return;
     const blob = await fetchPhoto(id, this.controller.signal);

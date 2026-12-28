@@ -41,8 +41,8 @@ docker compose up -d --wait --no-build --no-deps backend
 docker compose up -d --wait --no-build --no-deps frontend
 
 stage="проверка сервера, сайта и схемы базы"
-echo "4/4  Проверяю миграции, Nginx и поддержку вложений."
-docker compose exec -T backend alembic current | grep -q '^0004 (head)'
+echo "4/4  Проверяю миграции, Nginx, вложения и статусы сообщений."
+docker compose exec -T backend alembic current | grep -q '^0005 (head)'
 docker compose exec -T frontend nginx -t
 published=$(docker compose port frontend 80 | head -n 1)
 port=${published##*:}
@@ -50,6 +50,8 @@ port=${published##*:}
 base="http://127.0.0.1:$port"
 health=$(curl --noproxy '*' -fsS --max-time 10 "$base/api/health")
 [[ "$health" == *'"photo"'* && "$health" == *'"file"'* ]]
+schema=$(curl --noproxy '*' -fsS --max-time 10 "$base/api/openapi.json")
+[[ "$schema" == *'"/api/dialogs/{did}/receipts"'* ]]
 page=$(curl --noproxy '*' -fsS --max-time 10 "$base/")
-[[ "$page" == *'name="imsit-version" content="1.4.0"'* ]]
-echo "iMSITChat 1.4.0 готов. Откройте http://localhost:$port и обновите вкладку клавишами ⌘⇧R."
+[[ "$page" == *'name="imsit-version" content="1.5.0"'* ]]
+echo "iMSITChat 1.5.0 готов. Откройте http://localhost:$port и обновите вкладку клавишами ⌘⇧R."

@@ -1,6 +1,22 @@
-import type { Dialog, History, Message, User } from "../api/client";
+import {
+  mergeReceipts,
+  type Dialog,
+  type History,
+  type Message,
+  type Receipt,
+  type User,
+} from "../api/client";
+import type { Outgoing, Queued } from "./outboxTypes";
 
-const tables = ["state", "dialogs", "messages", "photos", "pending"];
+const tables = [
+  "state",
+  "dialogs",
+  "messages",
+  "photos",
+  "pending",
+  "outbox",
+  "marks",
+];
 const profile = "user";
 
 function result<T>(request: IDBRequest<T>): Promise<T> {
@@ -21,9 +37,23 @@ export async function openStore() {
   const token =
     document.querySelector<HTMLMetaElement>('meta[name="imsit-cache"]')
       ?.content ?? "local";
-  const request = indexedDB.open("imsitchat-" + token, 1);
+  const request = indexedDB.open("imsitchat-" + token, 2);
   request.onupgradeneeded = () => {
-    for (const name of tables) request.result.createObjectStore(name);
+    const db = request.result;
+    for (const name of tables) {
+      if (db.objectStoreNames.contains(name)) continue;
+      if (name === "outbox") {
+        const queue = db.createObjectStore(name, {
+          keyPath: "seq",
+          autoIncrement: true,
+        });
+        queue.createIndex(
+          "operation",
+          ["dialog_id", "sender_id", "client_id"],
+          { unique: true },
+        );
+      } else db.createObjectStore(name);
+    }
   };
   const db = await result(request);
   db.onversionchange = () => db.close();
@@ -41,6 +71,7 @@ export interface Progress {
 export class Store {
   // Invalidate all earlier workers synchronously, including async image loads.
   generation = 0;
+  onOutbox?: (saved?: Message) => void;
   constructor(private db: IDBDatabase) {}
 
   private read(name: string) {
@@ -76,10 +107,90 @@ export class Store {
     return result(this.read("state").get(did));
   }
 
+  outbox(): Promise<Queued[]> {
+    return result(this.read("outbox").getAll());
+  }
+
+  async enqueue(item: Outgoing) {
+    const tx = this.db.transaction(["state", "outbox"], "readwrite");
+    const owner = tx.objectStore("state").get(profile);
+    owner.onsuccess = () => {
+      if (owner.result?.id !== item.sender_id) return tx.abort();
+      tx.objectStore("outbox").add(item);
+    };
+    await committed(tx);
+    this.onOutbox?.();
+  }
+
+  // Never recreate an item which WS or REST has already confirmed.
+  async updateOutgoing(seq: number, error?: string, discard = false) {
+    const tx = this.db.transaction("outbox", "readwrite");
+    const queue = tx.objectStore("outbox");
+    if (discard) queue.delete(seq);
+    else {
+      const current = queue.get(seq);
+      current.onsuccess = () => {
+        if (current.result) queue.put({ ...current.result, error });
+      };
+    }
+    await committed(tx);
+    this.onOutbox?.();
+  }
+
+  marks(): Promise<Receipt[]> {
+    return result(this.read("marks").getAll());
+  }
+
+  async mark(row: Receipt) {
+    const tx = this.db.transaction("marks", "readwrite");
+    const marks = tx.objectStore("marks");
+    const old = marks.get(row.dialog_id);
+    old.onsuccess = () => {
+      const prior = old.result;
+      marks.put(mergeReceipts(prior ? [prior] : [], [row])![0], row.dialog_id);
+    };
+    return committed(tx);
+  }
+
+  async saveReceipt(row: Receipt) {
+    const tx = this.db.transaction("dialogs", "readwrite");
+    const dialogs = tx.objectStore("dialogs");
+    const old = dialogs.get(row.dialog_id);
+    old.onsuccess = () => {
+      if (old.result)
+        dialogs.put(
+          {
+            ...old.result,
+            receipts: mergeReceipts(old.result.receipts, [row]),
+          },
+          row.dialog_id,
+        );
+    };
+    return committed(tx);
+  }
+
   private putMessages(tx: IDBTransaction, messages: Message[]) {
     const rows = tx.objectStore("messages");
     for (const msg of messages) {
       rows.put(msg, [msg.dialog_id, msg.id]);
+      if (msg.client_id) {
+        // Persist the server ID and remove the local operation atomically,
+        // whichever of HTTP, WS, preview or history delivered it first.
+        const queue = tx.objectStore("outbox");
+        const match = queue
+          .index("operation")
+          .get([msg.dialog_id, msg.sender_id, msg.client_id]);
+        match.onsuccess = () => {
+          const item: Queued | undefined = match.result;
+          if (!item) return;
+          // Keep the original until the server's WebP is cached. The network
+          // can disappear between the acknowledgement and the first GET.
+          const aid = msg.attachments?.[0]?.id;
+          if (aid && item.photo) tx.objectStore("photos").put(item.photo, aid);
+          queue.delete(item.seq);
+          tx.addEventListener("complete", () => this.onOutbox?.(msg));
+        };
+      }
       for (const { id } of msg.attachments ?? []) {
         const exists = tx.objectStore("photos").getKey(id);
         exists.onsuccess = () => {
@@ -108,9 +219,14 @@ export class Store {
       old.onsuccess = () => {
         const last = old.result?.last_message;
         dialogs.put(
-          last && last.id > (d.last_message?.id ?? 0)
-            ? { ...d, last_message: last }
-            : d,
+          {
+            ...d,
+            receipts: mergeReceipts(old.result?.receipts, d.receipts),
+            last_message:
+              last && last.id > (d.last_message?.id ?? 0)
+                ? last
+                : d.last_message,
+          },
           d.id,
         );
       };

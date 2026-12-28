@@ -1,7 +1,7 @@
 from sqlalchemy import case, delete, or_, select, true, update, func
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import aliased
-from app.models.entities import Attachment, Dialog, LoginSession, Message, User
+from sqlalchemy.orm import aliased, selectinload
+from app.models.entities import Attachment, Dialog, DialogReceipt, LoginSession, Message, User
 
 
 async def ping(db):
@@ -103,6 +103,7 @@ async def dialog_rows(db, uid, dialog_id=None):
     peer_id = case((Dialog.first_id == uid, Dialog.second_id), else_=Dialog.first_id)
     stmt = (
         select(Dialog, User, msg)
+        .options(selectinload(Dialog.receipts))
         .join(User, User.id == peer_id)
         .outerjoin(latest, true())
         .where(or_(Dialog.first_id == uid, Dialog.second_id == uid))
@@ -114,6 +115,23 @@ async def dialog_rows(db, uid, dialog_id=None):
 
 async def fetch_dialog(db, dialog_id, *, lock=False):
     return await db.get(Dialog, dialog_id, with_for_update=lock)
+
+
+async def incoming_ids(db, did, sender_id, ids):
+    stmt = select(Message.id).where(
+        Message.dialog_id == did, Message.sender_id == sender_id, Message.id.in_(ids)
+    )
+    return set(await db.scalars(stmt))
+
+
+async def receipt(db, did, uid):
+    return await db.get(DialogReceipt, (did, uid))
+
+
+def add_receipt(db, did, uid, delivered_id, read_id):
+    item = DialogReceipt(dialog_id=did, user_id=uid, delivered_id=delivered_id, read_id=read_id)
+    db.add(item)
+    return item
 
 
 async def history_rows(db, dialog_id, before, count):

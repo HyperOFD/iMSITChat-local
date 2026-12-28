@@ -93,6 +93,71 @@ test("Два браузера, доставка, мобильная навига
     await bob.close();
   }
 });
+
+test("Галочки в чате и списке отражают доставку и прочтение во втором профиле", async ({
+  browser,
+}) => {
+  const sender = await browser.newContext();
+  const receiver = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+  });
+  try {
+    const a = await sender.newPage();
+    const registration = await receiver.newPage();
+    const suffix = Date.now().toString(36);
+    const nameA = "sender_" + suffix;
+    const nameB = "reader_" + suffix;
+    await signup(a, nameA);
+    await signup(registration, nameB);
+    await registration.close();
+
+    await a.getByRole("button", { name: "Новый диалог" }).click();
+    await a.getByLabel("Поиск собеседника").fill(nameB);
+    await a.getByRole("button", { name: nameB, exact: true }).click();
+    const draft = a.getByLabel("Текст сообщения");
+    const log = a.getByRole("log", { name: "История сообщений" });
+    const row = a.getByRole("link", { name: new RegExp(nameB) });
+    const latest = async (name: string) => {
+      await expect(
+        log.locator("[data-mid]").last().getByRole("img", { name }),
+      ).toBeVisible();
+      await expect(row.getByRole("img", { name })).toBeVisible();
+    };
+    await draft.fill("Пока приложение закрыто");
+    await draft.press("Enter");
+    await latest("Отправлено");
+
+    const b = await receiver.newPage();
+    await b.goto("/#/dialogs");
+    const incoming = b.getByRole("link", { name: new RegExp(nameA) });
+    await expect(incoming).toContainText("Пока приложение закрыто");
+    await latest("Доставлено");
+    await incoming.click();
+    await expect(b.locator(".bubble p")).toBeInViewport();
+    await latest("Прочитано");
+    await expect(
+      b.getByRole("log").getByRole("img", {
+        name: /Отправлено|Доставлено|Прочитано/,
+      }),
+    ).toHaveCount(0);
+
+    await b.getByLabel("Назад к списку").click();
+    await expect(incoming).toBeVisible();
+    await draft.fill("Новое сообщение");
+    await draft.press("Enter");
+    await latest("Доставлено");
+    await a.reload();
+    await expect(log.locator("[data-mid]")).toHaveCount(2);
+    await expect(
+      log.locator("[data-mid]").first().getByRole("img", { name: "Прочитано" }),
+    ).toBeVisible();
+    await latest("Доставлено");
+  } finally {
+    await sender.close();
+    await receiver.close();
+  }
+});
+
 test("Ошибки входа и защищённый маршрут", async ({ page }) => {
   await page.goto("/#/admin");
   await expect(page).toHaveURL(/#\/login$/);
@@ -106,7 +171,7 @@ test("Ошибки входа и защищённый маршрут", async ({ 
   await expect(page.getByRole("alert")).toHaveText(/Неверное имя/);
 });
 
-test("Порционная история сохраняет позицию чтения при новом сообщении", async ({
+test("При чтении ранних сообщений новое остаётся доставленным до прокрутки к нему", async ({
   browser,
 }) => {
   const alice = await browser.newContext(),
@@ -138,6 +203,10 @@ test("Порционная история сохраняет позицию чт
     }
     await a.goto("/#/dialogs/" + dialog.id);
     await expect(a.locator(".bubble p")).toHaveCount(40);
+    await b.goto("/#/dialogs/" + dialog.id);
+    const sent = b.getByRole("log").locator("[data-mid]").last();
+    await expect(sent).toContainText("Строка 43");
+    await expect(sent.getByRole("img", { name: "Прочитано" })).toBeVisible();
     const timeline = a.locator(".timeline");
     await timeline.evaluate((el) => (el.scrollTop = 0));
     await a.getByRole("button", { name: "Ранние сообщения" }).click();
@@ -149,9 +218,13 @@ test("Порционная история сохраняет позицию чт
     });
     const indicator = a.getByRole("button", { name: "Новые сообщения" });
     await expect(indicator).toBeVisible();
+    await expect(sent).toContainText("Новое сообщение во время чтения");
+    await expect(sent.getByRole("img", { name: "Доставлено" })).toBeVisible();
+    await expect(a.locator(".bubble p").last()).not.toBeInViewport();
     expect(await timeline.evaluate((el) => el.scrollTop)).toBe(position);
     await indicator.click();
     await expect(a.locator(".bubble p").last()).toBeInViewport();
+    await expect(sent.getByRole("img", { name: "Прочитано" })).toBeVisible();
   } finally {
     await alice.close();
     await bob.close();
